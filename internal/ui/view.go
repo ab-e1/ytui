@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"ytui/internal/model"
+	"ytui/internal/thumb"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -64,6 +65,12 @@ var (
 
 func (m Model) View() string {
 	var b strings.Builder
+
+	// Clear all Kitty graphics images at the start of every frame
+	// This prevents stale thumbnails from lingering during search, resize, or navigation
+	if thumb.DetectGraphicsProtocol() == thumb.ProtocolKitty {
+		b.WriteString("\x1b_Ga=d,d=a\x1b\\")
+	}
 
 	// Header
 	header := headerStyle.Render(" ▶ ytui ") + " " + subtitleStyle.Render("Terminal YouTube Client (Go + Bubble Tea)")

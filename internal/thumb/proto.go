@@ -56,9 +56,6 @@ func RenderKitty(pngBytes []byte, cols, rows int) []string {
 	chunkSize := 4096
 	var sb strings.Builder
 
-	// Clear previous Kitty image placements
-	sb.WriteString("\x1b_Ga=d,d=a\x1b\\")
-
 	// Split Base64 payload into 4096-byte chunks per Kitty specification.
 	// C=1 inhibits cursor movement so Kitty places the image without scrolling the TUI window!
 	for i := 0; i < len(b64Data); i += chunkSize {
