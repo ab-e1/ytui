@@ -1,11 +1,13 @@
 package thumb
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -15,7 +17,6 @@ var httpClient = &http.Client{
 	Timeout: 5 * time.Second,
 }
 
-// ConstructJPEGURL builds a guaranteed JPEG thumbnail URL for YouTube videos.
 func ConstructJPEGURL(videoID string) string {
 	if videoID == "" {
 		return ""
@@ -23,13 +24,14 @@ func ConstructJPEGURL(videoID string) string {
 	return fmt.Sprintf("https://i.ytimg.com/vi/%s/mqdefault.jpg", videoID)
 }
 
-// FetchAndRender downloads the thumbnail for a video and renders it into a multi-line half-block string block.
+// FetchAndRender downloads the thumbnail for a video and renders it using either
+// Kitty / iTerm2 native pixel graphics (if supported) or smooth half-block fallback.
 func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows int) ([]string, error) {
 	primaryURL := ConstructJPEGURL(videoID)
 
-	img, err := fetchImage(ctx, primaryURL)
+	imgBytes, img, err := fetchImageAndBytes(ctx, primaryURL)
 	if err != nil && fallbackURL != "" && fallbackURL != primaryURL {
-		img, err = fetchImage(ctx, fallbackURL)
+		imgBytes, img, err = fetchImageAndBytes(ctx, fallbackURL)
 	}
 
 	if err != nil {
@@ -41,33 +43,50 @@ func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows
 		return res, err
 	}
 
+	proto := DetectGraphicsProtocol()
+	switch proto {
+	case ProtocolKitty:
+		if len(imgBytes) > 0 {
+			return RenderKitty(imgBytes, cols, rows), nil
+		}
+	case ProtocolITerm2:
+		if len(imgBytes) > 0 {
+			return RenderITerm2(imgBytes, cols, rows), nil
+		}
+	}
+
 	return RenderHalfBlock(img, cols, rows), nil
 }
 
-func fetchImage(ctx context.Context, url string) (image.Image, error) {
+func fetchImageAndBytes(ctx context.Context, url string) ([]byte, image.Image, error) {
 	if url == "" {
-		return nil, fmt.Errorf("empty URL")
+		return nil, nil, fmt.Errorf("empty URL")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("http error %d fetching %s", resp.StatusCode, url)
+		return nil, nil, fmt.Errorf("http error %d fetching %s", resp.StatusCode, url)
 	}
 
-	img, _, err := image.Decode(resp.Body)
+	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode image: %w", err)
+		return nil, nil, fmt.Errorf("failed to read body: %w", err)
 	}
 
-	return img, nil
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return data, nil, fmt.Errorf("failed to decode image: %w", err)
+	}
+
+	return data, img, nil
 }
