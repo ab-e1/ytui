@@ -30,6 +30,8 @@ type Model struct {
 	playerBinary string
 
 	activeQuery  string
+	searchSeq    uint64
+	thumbCache   map[string][2]string
 	cancelSearch context.CancelFunc
 	statusMsg    string
 	err          error
@@ -37,7 +39,10 @@ type Model struct {
 	height       int
 }
 
-type itemDelegate struct{}
+type itemDelegate struct {
+	cache     map[string][2]string
+	termWidth int
+}
 
 func (d itemDelegate) Height() int                               { return 2 }
 func (d itemDelegate) Spacing() int                              { return 0 }
@@ -56,6 +61,20 @@ func (d itemDelegate) Render(w io.Writer, m list.Model, index int, listItem list
 
 	isIndexSelected := index == m.Index()
 
+	var artTop, artBot string
+	// If terminal width >= 60, render inline 7-col thumbnail or 7-col alignment placeholder
+	if d.termWidth >= 60 {
+		if art, found := d.cache[v.ID]; found {
+			artTop = art[0] + " "
+			artBot = art[1] + " "
+		} else {
+			placeholder := "░░░░░░░ "
+			dimmedPlaceholder := lipgloss.NewStyle().Foreground(lipgloss.Color("236")).Render(placeholder)
+			artTop = dimmedPlaceholder
+			artBot = dimmedPlaceholder
+		}
+	}
+
 	var title, meta string
 	if isIndexSelected {
 		title = selectedTitleStyle.Render("▶ " + v.Title)
@@ -65,7 +84,7 @@ func (d itemDelegate) Render(w io.Writer, m list.Model, index int, listItem list
 		meta = metaStyle.Render(fmt.Sprintf("   %s • %s", v.Channel, v.Duration))
 	}
 
-	fmt.Fprintf(w, "%s\n%s", title, meta)
+	fmt.Fprintf(w, "%s%s\n%s%s", artTop, title, artBot, meta)
 }
 
 func NewModel(initialQuery string, limit int, player string) Model {
@@ -79,7 +98,10 @@ func NewModel(initialQuery string, limit int, player string) Model {
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
-	l := list.New([]list.Item{}, itemDelegate{}, 80, 20)
+	cache := make(map[string][2]string)
+	delegate := itemDelegate{cache: cache, termWidth: 80}
+
+	l := list.New([]list.Item{}, delegate, 80, 20)
 	l.Title = "YouTube Search Results"
 	l.SetShowStatusBar(false)
 	l.SetFilteringEnabled(true)
@@ -98,6 +120,7 @@ func NewModel(initialQuery string, limit int, player string) Model {
 		searchLimit:  limit,
 		playerBinary: player,
 		activeQuery:  initialQuery,
+		thumbCache:   cache,
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"ytui/internal/model"
+	"ytui/internal/thumb"
 	"ytui/internal/ytdlp"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -11,6 +12,38 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+type ThumbMsg struct {
+	SearchSeq uint64
+	VideoID   string
+	Art       [2]string
+	Err       error
+}
+
+func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []model.Video) tea.Cmd {
+	var cmds []tea.Cmd
+	sem := make(chan struct{}, 4)
+
+	for _, v := range videos {
+		vID := v.ID
+		thumbURL := v.ThumbnailURL
+
+		cmds = append(cmds, func() tea.Msg {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			art, err := thumb.FetchAndRender(ctx, vID, thumbURL, 7, 2)
+			return ThumbMsg{
+				SearchSeq: searchSeq,
+				VideoID:   vID,
+				Art:       art,
+				Err:       err,
+			}
+		})
+	}
+
+	return tea.Batch(cmds...)
+}
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
@@ -20,6 +53,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.list.SetSize(msg.Width, msg.Height-6)
+		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, termWidth: msg.Width})
 		m.textInput.Width = msg.Width - 10
 		if m.textInput.Width < 20 {
 			m.textInput.Width = 20
@@ -127,6 +161,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
+		m.searchSeq++
+		m.thumbCache = make(map[string][2]string)
+		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, termWidth: m.width})
+
 		items := make([]list.Item, len(msg.Videos))
 		for i, v := range msg.Videos {
 			items[i] = v
@@ -138,6 +176,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = nil
 		m.textInput.Blur()
 		m.statusMsg = fmt.Sprintf("Found %d results for '%s'", len(msg.Videos), msg.Query)
+
+		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos)
+		return m, thumbCmd
+
+	case ThumbMsg:
+		if msg.SearchSeq != m.searchSeq {
+			return m, nil
+		}
+		if msg.Err == nil {
+			m.thumbCache[msg.VideoID] = msg.Art
+		}
 		return m, nil
 
 	case ytdlp.PlayFinishedMsg:
