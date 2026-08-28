@@ -149,11 +149,11 @@ func renderPreviewCard(m Model, cardWidth int) string {
 	var cardContent strings.Builder
 
 	cols := 32
-	rows := 10
+	rows := getThumbRows(m.height)
 
-	if art, found := m.thumbCache[video.ID]; found && len(art) == rows {
-		for _, line := range art {
-			cardContent.WriteString(line + "\n")
+	if art, found := m.thumbCache[video.ID]; found && len(art) >= rows {
+		for i := 0; i < rows; i++ {
+			cardContent.WriteString(art[i] + "\n")
 		}
 	} else {
 		placeholderLine := lipgloss.NewStyle().Foreground(lipgloss.Color("236")).Render(strings.Repeat("░", cols))
@@ -169,5 +169,10 @@ func renderPreviewCard(m Model, cardWidth int) string {
 	cardContent.WriteString(cardMetaStyle.Render("Video ID: ") + video.ID + "\n\n")
 	cardContent.WriteString(cardActionStyle.Render("▶ Press ENTER to play in mpv"))
 
-	return cardStyle.Width(cardWidth).Render(cardContent.String())
+	cardHeight := m.height - 6
+	if cardHeight < 14 {
+		cardHeight = 14
+	}
+
+	return cardStyle.Width(cardWidth).Height(cardHeight).Render(cardContent.String())
 }

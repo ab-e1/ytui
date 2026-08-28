@@ -46,7 +46,7 @@ func EncodePNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderKitty renders PNG bytes using Kitty graphics protocol with 4096-byte payload chunking.
+// RenderKitty renders PNG bytes using Kitty graphics protocol with image deletion prefix and 4096-byte chunking.
 func RenderKitty(pngBytes []byte, cols, rows int) []string {
 	if len(pngBytes) == 0 {
 		return makePlaceholder(cols, rows)
@@ -55,6 +55,9 @@ func RenderKitty(pngBytes []byte, cols, rows int) []string {
 	b64Data := base64.StdEncoding.EncodeToString(pngBytes)
 	chunkSize := 4096
 	var sb strings.Builder
+
+	// Clear all previous Kitty image placements before rendering new image
+	sb.WriteString("\x1b_Ga=d,d=a\x1b\\")
 
 	// Split Base64 payload into 4096-byte chunks per Kitty specification
 	for i := 0; i < len(b64Data); i += chunkSize {
