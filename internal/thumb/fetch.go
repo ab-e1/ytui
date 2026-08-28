@@ -23,7 +23,7 @@ func ConstructJPEGURL(videoID string) string {
 	return fmt.Sprintf("https://i.ytimg.com/vi/%s/mqdefault.jpg", videoID)
 }
 
-// FetchAndRender downloads the thumbnail for a video and renders it into a multi-line half-block string block.
+// FetchAndRender downloads the thumbnail for a video and renders it into a 4-subpixel Quadrant string block.
 func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows int) ([]string, error) {
 	primaryURL := ConstructJPEGURL(videoID)
 
@@ -41,7 +41,7 @@ func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows
 		return res, err
 	}
 
-	return RenderHalfBlock(img, cols, rows), nil
+	return RenderQuadrant(img, cols, rows), nil
 }
 
 func fetchImage(ctx context.Context, url string) (image.Image, error) {
