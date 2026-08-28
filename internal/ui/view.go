@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"ytui/internal/model"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -27,6 +28,24 @@ var (
 				Border(lipgloss.RoundedBorder()).
 				BorderForeground(lipgloss.Color("205")).
 				Padding(0, 1)
+
+	cardStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("62")).
+			Padding(1, 2)
+
+	cardTitleStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("205"))
+
+	cardMetaStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("246"))
+
+	cardActionStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("230")).
+			Background(lipgloss.Color("62")).
+			Padding(0, 1)
 
 	statusStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("250"))
@@ -66,7 +85,24 @@ func (m Model) View() string {
 		b.WriteString(fmt.Sprintf(" %s Searching YouTube via yt-dlp for '%s'...\n\n", spin, m.activeQuery))
 
 	case StateResults:
-		b.WriteString(m.list.View() + "\n")
+		if m.width >= 90 {
+			leftWidth := (m.width * 52) / 100
+			rightWidth := m.width - leftWidth - 4
+			if rightWidth < 36 {
+				rightWidth = 36
+			}
+
+			m.list.SetSize(leftWidth, m.height-6)
+			leftView := m.list.View()
+
+			rightView := renderPreviewCard(m, rightWidth)
+
+			mainView := lipgloss.JoinHorizontal(lipgloss.Top, leftView, "  ", rightView)
+			b.WriteString(mainView + "\n")
+		} else {
+			m.list.SetSize(m.width, m.height-6)
+			b.WriteString(m.list.View() + "\n")
+		}
 
 	case StateSearchInput:
 		if len(m.list.Items()) > 0 {
@@ -97,4 +133,41 @@ func (m Model) View() string {
 	b.WriteString(keyHints)
 
 	return b.String()
+}
+
+func renderPreviewCard(m Model, cardWidth int) string {
+	selected := m.list.SelectedItem()
+	if selected == nil {
+		return cardStyle.Width(cardWidth).Render("No video selected")
+	}
+
+	video, ok := selected.(model.Video)
+	if !ok {
+		return cardStyle.Width(cardWidth).Render("No video selected")
+	}
+
+	var cardContent strings.Builder
+
+	cols := 32
+	rows := 10
+
+	if art, found := m.thumbCache[video.ID]; found && len(art) == rows {
+		for _, line := range art {
+			cardContent.WriteString(line + "\n")
+		}
+	} else {
+		placeholderLine := lipgloss.NewStyle().Foreground(lipgloss.Color("236")).Render(strings.Repeat("░", cols))
+		for i := 0; i < rows; i++ {
+			cardContent.WriteString(placeholderLine + "\n")
+		}
+	}
+
+	cardContent.WriteString("\n")
+	cardContent.WriteString(cardTitleStyle.Render(video.Title) + "\n\n")
+	cardContent.WriteString(cardMetaStyle.Render("Channel:  ") + video.Channel + "\n")
+	cardContent.WriteString(cardMetaStyle.Render("Duration: ") + video.Duration + "\n")
+	cardContent.WriteString(cardMetaStyle.Render("Video ID: ") + video.ID + "\n\n")
+	cardContent.WriteString(cardActionStyle.Render("▶ Press ENTER to play in mpv"))
+
+	return cardStyle.Width(cardWidth).Render(cardContent.String())
 }

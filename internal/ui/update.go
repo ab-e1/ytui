@@ -20,7 +20,7 @@ type ThumbMsg struct {
 	Err       error
 }
 
-func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []model.Video, preset ThumbPreset) tea.Cmd {
+func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []model.Video, cols, rows int) tea.Cmd {
 	var cmds []tea.Cmd
 	sem := make(chan struct{}, 4)
 
@@ -32,7 +32,7 @@ func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []mod
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			art, err := thumb.FetchAndRender(ctx, vID, thumbURL, preset.Cols, preset.Rows)
+			art, err := thumb.FetchAndRender(ctx, vID, thumbURL, cols, rows)
 			return ThumbMsg{
 				SearchSeq: searchSeq,
 				VideoID:   vID,
@@ -52,8 +52,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.list.SetSize(msg.Width, msg.Height-6)
-		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, preset: m.thumbPreset, termWidth: msg.Width})
+
+		// Split screen adjustments
+		if msg.Width >= 90 {
+			leftWidth := (msg.Width * 55) / 100
+			m.list.SetSize(leftWidth, msg.Height-6)
+		} else {
+			m.list.SetSize(msg.Width, msg.Height-6)
+		}
+
 		m.textInput.Width = msg.Width - 10
 		if m.textInput.Width < 20 {
 			m.textInput.Width = 20
@@ -163,7 +170,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.searchSeq++
 		m.thumbCache = make(map[string][]string)
-		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, preset: m.thumbPreset, termWidth: m.width})
 
 		items := make([]list.Item, len(msg.Videos))
 		for i, v := range msg.Videos {
@@ -177,7 +183,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textInput.Blur()
 		m.statusMsg = fmt.Sprintf("Found %d results for '%s'", len(msg.Videos), msg.Query)
 
-		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos, m.thumbPreset)
+		// Fetch large 32x10 preview thumbnails
+		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos, 32, 10)
 		return m, thumbCmd
 
 	case ThumbMsg:
