@@ -46,8 +46,11 @@ func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows
 	proto := DetectGraphicsProtocol()
 	switch proto {
 	case ProtocolKitty:
-		if len(imgBytes) > 0 {
-			return RenderKitty(imgBytes, cols, rows), nil
+		if img != nil {
+			pngBytes, err := EncodePNG(img)
+			if err == nil && len(pngBytes) > 0 {
+				return RenderKitty(pngBytes, cols, rows), nil
+			}
 		}
 	case ProtocolITerm2:
 		if len(imgBytes) > 0 {

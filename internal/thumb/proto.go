@@ -1,8 +1,11 @@
 package thumb
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"strings"
 )
@@ -31,16 +34,46 @@ func DetectGraphicsProtocol() GraphicsProtocol {
 	return ProtocolHalfBlock
 }
 
-// RenderKitty renders raw JPEG image bytes using the Kitty graphics protocol.
-func RenderKitty(imgBytes []byte, cols, rows int) []string {
-	if len(imgBytes) == 0 {
+// EncodePNG converts an image.Image into valid PNG format bytes for Kitty protocol f=100.
+func EncodePNG(img image.Image) ([]byte, error) {
+	if img == nil {
+		return nil, fmt.Errorf("nil image")
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderKitty renders PNG bytes using Kitty graphics protocol with 4096-byte payload chunking.
+func RenderKitty(pngBytes []byte, cols, rows int) []string {
+	if len(pngBytes) == 0 {
 		return makePlaceholder(cols, rows)
 	}
 
-	b64Data := base64.StdEncoding.EncodeToString(imgBytes)
-
+	b64Data := base64.StdEncoding.EncodeToString(pngBytes)
+	chunkSize := 4096
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("\x1b_Ga=T,f=100,c=%d,r=%d,m=0;%s\x1b\\", cols, rows, b64Data))
+
+	// Split Base64 payload into 4096-byte chunks per Kitty specification
+	for i := 0; i < len(b64Data); i += chunkSize {
+		end := i + chunkSize
+		mVal := 1
+		if end >= len(b64Data) {
+			end = len(b64Data)
+			mVal = 0
+		}
+		chunk := b64Data[i:end]
+
+		if i == 0 {
+			// First chunk specifies action (a=T), format (f=100 PNG), cols (c), rows (r)
+			sb.WriteString(fmt.Sprintf("\x1b_Ga=T,f=100,c=%d,r=%d,m=%d;%s\x1b\\", cols, rows, mVal, chunk))
+		} else {
+			// Subsequent chunks specify mVal (m=1 or m=0)
+			sb.WriteString(fmt.Sprintf("\x1b_Gm=%d;%s\x1b\\", mVal, chunk))
+		}
+	}
 
 	lines := make([]string, rows)
 	lines[0] = sb.String()
@@ -52,7 +85,7 @@ func RenderKitty(imgBytes []byte, cols, rows int) []string {
 	return lines
 }
 
-// RenderITerm2 renders raw JPEG image bytes using the iTerm2 inline image protocol.
+// RenderITerm2 renders JPEG/PNG bytes using iTerm2 inline image protocol.
 func RenderITerm2(imgBytes []byte, cols, rows int) []string {
 	if len(imgBytes) == 0 {
 		return makePlaceholder(cols, rows)
