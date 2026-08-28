@@ -14,6 +14,7 @@ import (
 func main() {
 	limitFlag := flag.Int("n", 15, "Number of search results to fetch")
 	playerFlag := flag.String("m", "mpv", "Media player binary to use")
+	thumbSizeFlag := flag.String("t", "medium", "Thumbnail size: small (7x2), medium (12x3), large (16x4)")
 	flag.Parse()
 
 	// Prerequisite checks
@@ -32,7 +33,7 @@ func main() {
 	initialQuery := strings.Join(flag.Args(), " ")
 
 	p := tea.NewProgram(
-		ui.NewModel(initialQuery, *limitFlag, *playerFlag),
+		ui.NewModel(initialQuery, *limitFlag, *playerFlag, *thumbSizeFlag),
 		tea.WithAltScreen(),
 	)
 

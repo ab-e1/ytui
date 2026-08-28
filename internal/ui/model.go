@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"ytui/internal/model"
 
 	"github.com/charmbracelet/bubbles/list"
@@ -21,6 +22,23 @@ const (
 	StateResults
 )
 
+type ThumbPreset struct {
+	Name string
+	Cols int
+	Rows int
+}
+
+func GetThumbPreset(name string) ThumbPreset {
+	switch strings.ToLower(name) {
+	case "small", "s":
+		return ThumbPreset{Name: "small", Cols: 7, Rows: 2}
+	case "large", "l":
+		return ThumbPreset{Name: "large", Cols: 16, Rows: 4}
+	default:
+		return ThumbPreset{Name: "medium", Cols: 12, Rows: 3}
+	}
+}
+
 type Model struct {
 	state        SessionState
 	textInput    textinput.Model
@@ -28,10 +46,11 @@ type Model struct {
 	spinner      spinner.Model
 	searchLimit  int
 	playerBinary string
+	thumbPreset  ThumbPreset
 
 	activeQuery  string
 	searchSeq    uint64
-	thumbCache   map[string][2]string
+	thumbCache   map[string][]string
 	cancelSearch context.CancelFunc
 	statusMsg    string
 	err          error
@@ -40,11 +59,12 @@ type Model struct {
 }
 
 type itemDelegate struct {
-	cache     map[string][2]string
+	cache     map[string][]string
+	preset    ThumbPreset
 	termWidth int
 }
 
-func (d itemDelegate) Height() int                               { return 2 }
+func (d itemDelegate) Height() int                               { return d.preset.Rows }
 func (d itemDelegate) Spacing() int                              { return 0 }
 func (d itemDelegate) Update(msg tea.Msg, m *list.Model) tea.Cmd { return nil }
 
@@ -58,36 +78,64 @@ func (d itemDelegate) Render(w io.Writer, m list.Model, index int, listItem list
 	selectedTitleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
 	metaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("243"))
 	selectedMetaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("213"))
+	urlStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("238"))
 
 	isIndexSelected := index == m.Index()
 
-	var artTop, artBot string
-	// If terminal width >= 60, render inline 7-col thumbnail or 7-col alignment placeholder
+	artLines := make([]string, d.preset.Rows)
 	if d.termWidth >= 60 {
-		if art, found := d.cache[v.ID]; found {
-			artTop = art[0] + " "
-			artBot = art[1] + " "
+		if cachedArt, found := d.cache[v.ID]; found && len(cachedArt) == d.preset.Rows {
+			for i := 0; i < d.preset.Rows; i++ {
+				artLines[i] = cachedArt[i] + " "
+			}
 		} else {
-			placeholder := "░░░░░░░ "
-			dimmedPlaceholder := lipgloss.NewStyle().Foreground(lipgloss.Color("236")).Render(placeholder)
-			artTop = dimmedPlaceholder
-			artBot = dimmedPlaceholder
+			placeholder := strings.Repeat("░", d.preset.Cols) + " "
+			dimmed := lipgloss.NewStyle().Foreground(lipgloss.Color("236")).Render(placeholder)
+			for i := 0; i < d.preset.Rows; i++ {
+				artLines[i] = dimmed
+			}
+		}
+	} else {
+		for i := 0; i < d.preset.Rows; i++ {
+			artLines[i] = ""
 		}
 	}
 
-	var title, meta string
+	var title, meta, extra string
 	if isIndexSelected {
 		title = selectedTitleStyle.Render("▶ " + v.Title)
 		meta = selectedMetaStyle.Render(fmt.Sprintf("   %s • %s", v.Channel, v.Duration))
+		extra = selectedMetaStyle.Render(fmt.Sprintf("   ID: %s", v.ID))
 	} else {
 		title = titleStyle.Render("  " + v.Title)
 		meta = metaStyle.Render(fmt.Sprintf("   %s • %s", v.Channel, v.Duration))
+		extra = urlStyle.Render(fmt.Sprintf("   ID: %s", v.ID))
 	}
 
-	fmt.Fprintf(w, "%s%s\n%s%s", artTop, title, artBot, meta)
+	for i := 0; i < d.preset.Rows; i++ {
+		var text string
+		switch i {
+		case 0:
+			text = title
+		case 1:
+			text = meta
+		case 2:
+			text = extra
+		default:
+			text = ""
+		}
+
+		if i == d.preset.Rows-1 {
+			fmt.Fprintf(w, "%s%s", artLines[i], text)
+		} else {
+			fmt.Fprintf(w, "%s%s\n", artLines[i], text)
+		}
+	}
 }
 
-func NewModel(initialQuery string, limit int, player string) Model {
+func NewModel(initialQuery string, limit int, player string, thumbSize string) Model {
+	preset := GetThumbPreset(thumbSize)
+
 	ti := textinput.New()
 	ti.Placeholder = "Search YouTube..."
 	ti.Focus()
@@ -98,8 +146,8 @@ func NewModel(initialQuery string, limit int, player string) Model {
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
-	cache := make(map[string][2]string)
-	delegate := itemDelegate{cache: cache, termWidth: 80}
+	cache := make(map[string][]string)
+	delegate := itemDelegate{cache: cache, preset: preset, termWidth: 80}
 
 	l := list.New([]list.Item{}, delegate, 80, 20)
 	l.Title = "YouTube Search Results"
@@ -119,6 +167,7 @@ func NewModel(initialQuery string, limit int, player string) Model {
 		spinner:      s,
 		searchLimit:  limit,
 		playerBinary: player,
+		thumbPreset:  preset,
 		activeQuery:  initialQuery,
 		thumbCache:   cache,
 	}

@@ -7,27 +7,24 @@ import (
 	"strings"
 )
 
-// RenderHalfBlock converts an image.Image into a 2-line ANSI TrueColor half-block string block.
+// RenderHalfBlock converts an image.Image into a multi-line ANSI TrueColor half-block string block.
 // cols specifies terminal columns (width), rows specifies terminal lines (height).
-// Since each terminal line contains 2 vertical sub-pixels (upper via fg, lower via bg),
-// the internal pixel resolution sampled is (cols) x (rows * 2).
-func RenderHalfBlock(img image.Image, cols, rows int) [2]string {
-	var result [2]string
+// Uses Area-Averaging Box Filtering across pixels to produce crisp, high-clarity color blocks.
+func RenderHalfBlock(img image.Image, cols, rows int) []string {
 	if img == nil || cols <= 0 || rows <= 0 {
-		placeholder := strings.Repeat(" ", cols)
-		return [2]string{placeholder, placeholder}
+		return makePlaceholder(cols, rows)
 	}
 
 	bounds := img.Bounds()
 	imgWidth := bounds.Dx()
 	imgHeight := bounds.Dy()
 
-	if imgWidth == 0 || imgHeight == 0 {
-		placeholder := strings.Repeat(" ", cols)
-		return [2]string{placeholder, placeholder}
+	if imgWidth <= 0 || imgHeight <= 0 {
+		return makePlaceholder(cols, rows)
 	}
 
 	subPixelsY := rows * 2
+	result := make([]string, rows)
 
 	for r := 0; r < rows; r++ {
 		var lineBuilder strings.Builder
@@ -35,17 +32,29 @@ func RenderHalfBlock(img image.Image, cols, rows int) [2]string {
 		botYIdx := topYIdx + 1
 
 		for c := 0; c < cols; c++ {
-			// Sample top sub-pixel
-			srcTopX := bounds.Min.X + (c*imgWidth)/cols
-			srcTopY := bounds.Min.Y + (topYIdx*imgHeight)/subPixelsY
-			topColor := img.At(srcTopX, srcTopY)
-			tr, tg, tb, _ := colorToRGB(topColor)
+			// Area-averaged top sub-pixel
+			startX := bounds.Min.X + (c * imgWidth) / cols
+			endX := bounds.Min.X + ((c + 1) * imgWidth) / cols
+			if endX <= startX {
+				endX = startX + 1
+			}
 
-			// Sample bottom sub-pixel
-			srcBotX := bounds.Min.X + (c*imgWidth)/cols
-			srcBotY := bounds.Min.Y + (botYIdx*imgHeight)/subPixelsY
-			botColor := img.At(srcBotX, srcBotY)
-			br, bg, bb, _ := colorToRGB(botColor)
+			topStartY := bounds.Min.Y + (topYIdx * imgHeight) / subPixelsY
+			topEndY := bounds.Min.Y + ((topYIdx + 1) * imgHeight) / subPixelsY
+			if topEndY <= topStartY {
+				topEndY = topStartY + 1
+			}
+
+			tr, tg, tb := sampleBoxAverage(img, startX, endX, topStartY, topEndY)
+
+			// Area-averaged bottom sub-pixel
+			botStartY := bounds.Min.Y + (botYIdx * imgHeight) / subPixelsY
+			botEndY := bounds.Min.Y + ((botYIdx + 1) * imgHeight) / subPixelsY
+			if botEndY <= botStartY {
+				botEndY = botStartY + 1
+			}
+
+			br, bg, bb := sampleBoxAverage(img, startX, endX, botStartY, botEndY)
 
 			// ▀ (U+2280) upper half block
 			// Foreground color = top pixel, Background color = bottom pixel
@@ -55,15 +64,59 @@ func RenderHalfBlock(img image.Image, cols, rows int) [2]string {
 
 		// Reset formatting at the end of each line to avoid color bleed
 		lineBuilder.WriteString("\x1b[0m")
-		if r < 2 {
-			result[r] = lineBuilder.String()
-		}
+		result[r] = lineBuilder.String()
 	}
 
 	return result
 }
 
+// sampleBoxAverage computes the average RGB color of all pixels in the rectangle [startX, endX) x [startY, endY).
+func sampleBoxAverage(img image.Image, startX, endX, startY, endY int) (uint8, uint8, uint8) {
+	var totalR, totalG, totalB uint64
+	var count uint64
+
+	bounds := img.Bounds()
+	if startX < bounds.Min.X {
+		startX = bounds.Min.X
+	}
+	if endX > bounds.Max.X {
+		endX = bounds.Max.X
+	}
+	if startY < bounds.Min.Y {
+		startY = bounds.Min.Y
+	}
+	if endY > bounds.Max.Y {
+		endY = bounds.Max.Y
+	}
+
+	for y := startY; y < endY; y++ {
+		for x := startX; x < endX; x++ {
+			c := img.At(x, y)
+			r, g, b, _ := colorToRGB(c)
+			totalR += uint64(r)
+			totalG += uint64(g)
+			totalB += uint64(b)
+			count++
+		}
+	}
+
+	if count == 0 {
+		return 0, 0, 0
+	}
+
+	return uint8(totalR / count), uint8(totalG / count), uint8(totalB / count)
+}
+
 func colorToRGB(c color.Color) (r, g, b, a uint8) {
 	r32, g32, b32, a32 := c.RGBA()
 	return uint8(r32 >> 8), uint8(g32 >> 8), uint8(b32 >> 8), uint8(a32 >> 8)
+}
+
+func makePlaceholder(cols, rows int) []string {
+	res := make([]string, rows)
+	space := strings.Repeat(" ", cols)
+	for i := 0; i < rows; i++ {
+		res[i] = space
+	}
+	return res
 }

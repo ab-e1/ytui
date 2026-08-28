@@ -7,6 +7,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -22,8 +23,8 @@ func ConstructJPEGURL(videoID string) string {
 	return fmt.Sprintf("https://i.ytimg.com/vi/%s/mqdefault.jpg", videoID)
 }
 
-// FetchAndRender downloads the thumbnail for a video and renders it into a 2-line half-block string block.
-func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows int) ([2]string, error) {
+// FetchAndRender downloads the thumbnail for a video and renders it into a multi-line half-block string block.
+func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows int) ([]string, error) {
 	primaryURL := ConstructJPEGURL(videoID)
 
 	img, err := fetchImage(ctx, primaryURL)
@@ -32,8 +33,12 @@ func FetchAndRender(ctx context.Context, videoID, fallbackURL string, cols, rows
 	}
 
 	if err != nil {
-		placeholder := fmt.Sprintf("%7s", "")
-		return [2]string{placeholder, placeholder}, err
+		placeholderLine := strings.Repeat(" ", cols)
+		res := make([]string, rows)
+		for i := 0; i < rows; i++ {
+			res[i] = placeholderLine
+		}
+		return res, err
 	}
 
 	return RenderHalfBlock(img, cols, rows), nil

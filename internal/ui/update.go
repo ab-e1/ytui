@@ -16,11 +16,11 @@ import (
 type ThumbMsg struct {
 	SearchSeq uint64
 	VideoID   string
-	Art       [2]string
+	Art       []string
 	Err       error
 }
 
-func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []model.Video) tea.Cmd {
+func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []model.Video, preset ThumbPreset) tea.Cmd {
 	var cmds []tea.Cmd
 	sem := make(chan struct{}, 4)
 
@@ -32,7 +32,7 @@ func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []mod
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			art, err := thumb.FetchAndRender(ctx, vID, thumbURL, 7, 2)
+			art, err := thumb.FetchAndRender(ctx, vID, thumbURL, preset.Cols, preset.Rows)
 			return ThumbMsg{
 				SearchSeq: searchSeq,
 				VideoID:   vID,
@@ -53,7 +53,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.list.SetSize(msg.Width, msg.Height-6)
-		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, termWidth: msg.Width})
+		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, preset: m.thumbPreset, termWidth: msg.Width})
 		m.textInput.Width = msg.Width - 10
 		if m.textInput.Width < 20 {
 			m.textInput.Width = 20
@@ -162,8 +162,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		m.searchSeq++
-		m.thumbCache = make(map[string][2]string)
-		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, termWidth: m.width})
+		m.thumbCache = make(map[string][]string)
+		m.list.SetDelegate(itemDelegate{cache: m.thumbCache, preset: m.thumbPreset, termWidth: m.width})
 
 		items := make([]list.Item, len(msg.Videos))
 		for i, v := range msg.Videos {
@@ -177,7 +177,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textInput.Blur()
 		m.statusMsg = fmt.Sprintf("Found %d results for '%s'", len(msg.Videos), msg.Query)
 
-		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos)
+		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos, m.thumbPreset)
 		return m, thumbCmd
 
 	case ThumbMsg:
