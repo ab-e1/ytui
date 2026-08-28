@@ -46,7 +46,7 @@ func EncodePNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// RenderKitty renders PNG bytes using Kitty graphics protocol with image deletion prefix and 4096-byte chunking.
+// RenderKitty renders PNG bytes using Kitty graphics protocol with C=1 cursor movement inhibition and 4096-byte chunking.
 func RenderKitty(pngBytes []byte, cols, rows int) []string {
 	if len(pngBytes) == 0 {
 		return makePlaceholder(cols, rows)
@@ -56,10 +56,11 @@ func RenderKitty(pngBytes []byte, cols, rows int) []string {
 	chunkSize := 4096
 	var sb strings.Builder
 
-	// Clear all previous Kitty image placements before rendering new image
+	// Clear previous Kitty image placements
 	sb.WriteString("\x1b_Ga=d,d=a\x1b\\")
 
-	// Split Base64 payload into 4096-byte chunks per Kitty specification
+	// Split Base64 payload into 4096-byte chunks per Kitty specification.
+	// C=1 inhibits cursor movement so Kitty places the image without scrolling the TUI window!
 	for i := 0; i < len(b64Data); i += chunkSize {
 		end := i + chunkSize
 		mVal := 1
@@ -70,8 +71,8 @@ func RenderKitty(pngBytes []byte, cols, rows int) []string {
 		chunk := b64Data[i:end]
 
 		if i == 0 {
-			// First chunk specifies action (a=T), format (f=100 PNG), cols (c), rows (r)
-			sb.WriteString(fmt.Sprintf("\x1b_Ga=T,f=100,c=%d,r=%d,m=%d;%s\x1b\\", cols, rows, mVal, chunk))
+			// First chunk specifies action (a=T), format (f=100 PNG), cols (c), rows (r), and C=1 (inhibit cursor movement)
+			sb.WriteString(fmt.Sprintf("\x1b_Ga=T,f=100,c=%d,r=%d,C=1,m=%d;%s\x1b\\", cols, rows, mVal, chunk))
 		} else {
 			// Subsequent chunks specify mVal (m=1 or m=0)
 			sb.WriteString(fmt.Sprintf("\x1b_Gm=%d;%s\x1b\\", mVal, chunk))
