@@ -1,0 +1,11 @@
+# Binary output
+ytui
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
