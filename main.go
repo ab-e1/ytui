@@ -3,29 +3,13 @@ package main
 import (
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
-	"ytui/internal/thumb"
 	"ytui/internal/ui"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
-
-// kittyWriter wraps an io.Writer and prepends the Kitty graphics delete-all
-// command to every write. This operates BELOW Bubble Tea's line-diff renderer,
-// ensuring stale images are always cleared before each frame — even when
-// Bubble Tea skips unchanged lines.
-type kittyWriter struct {
-	inner io.Writer
-}
-
-func (w *kittyWriter) Write(p []byte) (int, error) {
-	// Delete all Kitty image placements before every frame write
-	w.inner.Write([]byte("\x1b_Ga=d,d=a\x1b\\"))
-	return w.inner.Write(p)
-}
 
 func main() {
 	limitFlag := flag.Int("n", 15, "Number of search results to fetch")
@@ -48,16 +32,9 @@ func main() {
 
 	initialQuery := strings.Join(flag.Args(), " ")
 
-	opts := []tea.ProgramOption{tea.WithAltScreen()}
-
-	// Wrap stdout with Kitty graphics cleanup writer if terminal supports it
-	if thumb.DetectGraphicsProtocol() == thumb.ProtocolKitty {
-		opts = append(opts, tea.WithOutput(&kittyWriter{inner: os.Stdout}))
-	}
-
 	p := tea.NewProgram(
 		ui.NewModel(initialQuery, *limitFlag, *playerFlag, *thumbSizeFlag),
-		opts...,
+		tea.WithAltScreen(),
 	)
 
 	if _, err := p.Run(); err != nil {

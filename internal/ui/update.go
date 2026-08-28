@@ -20,17 +20,6 @@ type ThumbMsg struct {
 	Err       error
 }
 
-func getThumbRows(termHeight int) int {
-	rows := termHeight - 14
-	if rows < 5 {
-		return 5
-	}
-	if rows > 10 {
-		return 10
-	}
-	return rows
-}
-
 func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []model.Video, cols, rows int) tea.Cmd {
 	var cmds []tea.Cmd
 	sem := make(chan struct{}, 4)
@@ -194,8 +183,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textInput.Blur()
 		m.statusMsg = fmt.Sprintf("Found %d results for '%s'", len(msg.Videos), msg.Query)
 
-		thumbRows := getThumbRows(m.height)
-		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos, 32, thumbRows)
+		// Fetch large 32x10 preview thumbnails
+		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos, 32, 10)
 		return m, thumbCmd
 
 	case ThumbMsg:
