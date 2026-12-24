@@ -46,7 +46,7 @@ type (
 // it, and the images downloaded so far.
 func (m *Model) updatePreview() tea.Cmd {
 	var target previewTarget
-	if video, ok := m.list.SelectedItem().(model.Video); ok && m.split() {
+	if video, ok := m.list.SelectedItem().(model.Video); ok && m.showsCard() {
 		if size := m.previewSize(video); size.Rows > 0 {
 			target = previewTarget{video.ID, size}
 		}
@@ -92,6 +92,10 @@ func (m *Model) updatePreview() tea.Cmd {
 	}
 	return cmd
 }
+
+// resetPreview makes the preview again, for when the terminal may have dropped
+// the uploaded image.
+func (m *Model) resetPreview() { m.preview.target = previewTarget{} }
 
 // sharpenPreview loads the detailed thumbnail once a selection has rested.
 func (m *Model) sharpenPreview(msg previewRestedMsg) tea.Cmd {

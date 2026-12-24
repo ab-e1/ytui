@@ -29,6 +29,18 @@ func ParseMaxCols(name string) (int, error) {
 	return 0, fmt.Errorf("thumbnail size must be auto, small, medium, large or off, got '%s'", name)
 }
 
+// FitImage returns the largest size within the given cells that keeps the
+// shape of a width×height picture.
+func FitImage(width, height, cols, rows int) Size {
+	if width < 1 || height < 1 || cols < 1 || rows < 1 {
+		return Size{}
+	}
+	if fit := rows * 2 * width / height; fit < cols {
+		return Size{max(fit, 1), rows}
+	}
+	return Size{cols, min(max((cols*height+width)/(2*width), 1), rows)}
+}
+
 // Fit returns the largest 16:9 size within the given cells, or a zero Size if
 // nothing useful fits.
 func Fit(cols, rows int) Size {

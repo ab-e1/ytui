@@ -92,7 +92,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case ytdlp.PlayFinishedMsg:
 		// Terminals drop uploaded images when leaving the alternate screen, as
 		// happens during playback, so the preview has to be made again.
-		m.preview.target = previewTarget{}
+		m.resetPreview()
 		if msg.Err != nil {
 			m.err = msg.Err
 			return nil
@@ -101,13 +101,16 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.noteHistory(m.history.MarkWatched(msg.Video.ID))
 		return nil
 
+	case videoMsg:
+		return m.handleVideo(msg)
+
 	case noticeMsg:
 		m.setStatus(msg.text)
 		m.err = msg.err
 		return nil
 
 	case spinner.TickMsg:
-		if m.state != StateSearching && !m.loadingMore {
+		if m.state != StateSearching && !m.loadingMore && !m.videoLoading() {
 			return nil
 		}
 		var cmd tea.Cmd
@@ -163,6 +166,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return m.leaveSearch()
 		}
 		return nil
+	}
+	if m.video != nil {
+		if cmd, handled := m.handleVideoKey(msg); handled {
+			return cmd
+		}
 	}
 	return m.handleResultsKey(msg)
 }
@@ -220,6 +228,8 @@ func (m *Model) handleResultsKey(msg tea.KeyMsg) tea.Cmd {
 		switch {
 		case key.Matches(msg, keys.Play):
 			return m.play(video, false)
+		case key.Matches(msg, keys.Watch):
+			return m.playHere(video)
 		case key.Matches(msg, keys.Audio):
 			return m.play(video, true)
 		case key.Matches(msg, keys.Channel):
@@ -390,6 +400,7 @@ func (m *Model) appendResults(videos []model.Video) tea.Cmd {
 }
 
 func (m *Model) play(video model.Video, audioOnly bool) tea.Cmd {
+	m.stopVideo()
 	m.setStatus(fmt.Sprintf("Playing '%s' in %s...", video.Title, ytdlp.PlayerName(m.player)))
 	return ytdlp.PlayVideoCmd(m.player, video, audioOnly)
 }

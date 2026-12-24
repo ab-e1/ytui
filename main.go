@@ -71,7 +71,10 @@ func main() {
 		tea.WithAltScreen(),
 	)
 
-	_, err = p.Run()
+	final, err := p.Run()
+	if m, ok := final.(ui.Model); ok {
+		m.Close()
+	}
 	if kitty != nil {
 		kitty.Close()
 	}

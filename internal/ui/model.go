@@ -71,6 +71,9 @@ type Model struct {
 	cancelThumbs context.CancelFunc
 	preview      preview
 
+	video   *videoPane // playing inside ytui, or nil
+	theater bool       // the video takes the whole width
+
 	statusMsg string
 	err       error
 	width     int

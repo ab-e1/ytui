@@ -41,6 +41,20 @@ func TestFit(t *testing.T) {
 	}
 }
 
+func TestFitImage(t *testing.T) {
+	for _, c := range []struct {
+		w, h, cols, rows int
+		want             Size
+	}{
+		{640, 360, 64, 40, Size{64, 18}}, {640, 360, 200, 18, Size{64, 18}},
+		{202, 360, 100, 30, Size{33, 30}}, {640, 360, 1, 1, Size{1, 1}}, {0, 0, 9, 9, Size{}},
+	} {
+		if got := FitImage(c.w, c.h, c.cols, c.rows); got != c.want {
+			t.Errorf("%v: got %v", c, got)
+		}
+	}
+}
+
 func TestBlocksPicksMatchingGlyph(t *testing.T) {
 	red, blue := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}
 	for _, c := range []struct {
@@ -126,16 +140,19 @@ func TestKittyUpload(t *testing.T) {
 func TestKittyFreesOldImages(t *testing.T) {
 	var out bytes.Buffer
 	k := NewKitty(&out, false)
-	for range 5 {
+	for range 7 {
 		if _, err := k.Upload(filled(4, 4, color.White), Size{16, 5}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if n := strings.Count(out.String(), "a=d"); n != 3 {
-		t.Errorf("all but the last two should be freed, freed %d", n)
+		t.Errorf("all but the last four should be freed, freed %d", n)
 	}
 	k.Close()
-	if n := strings.Count(out.String(), "a=d"); n != 5 {
+	if _, err := k.Upload(filled(4, 4, color.White), Size{16, 5}); err == nil {
+		t.Error("nothing should be uploaded after Close")
+	}
+	if n := strings.Count(out.String(), "a=d"); n != 7 {
 		t.Errorf("Close should free the rest, freed %d", n)
 	}
 }

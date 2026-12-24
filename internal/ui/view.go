@@ -7,6 +7,7 @@ import (
 	"time"
 	"ytui/internal/model"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -74,6 +75,7 @@ const (
 
 func (m Model) roomy() bool     { return m.height >= roomyHeight }
 func (m Model) split() bool     { return m.width >= splitWidth }
+func (m Model) showsCard() bool { return m.split() && m.video == nil }
 func (m Model) cardWidth() int  { return m.width - m.list.Width() - columnGap }
 func (m Model) cardInner() int  { return m.cardWidth() - cardStyle.GetHorizontalFrameSize() }
 func (m Model) cardHeight() int { return m.bodyHeight() - cardStyle.GetVerticalFrameSize() }
@@ -94,7 +96,10 @@ func (m Model) bodyHeight() int {
 // layout sizes the components to the window and the title to the list.
 func (m *Model) layout() {
 	listWidth := m.width
-	if m.split() {
+	switch {
+	case m.video != nil && !m.fullVideo():
+		listWidth = m.width - m.videoWidth() - columnGap
+	case m.split():
 		listWidth = m.width * 52 / 100
 	}
 	titleFrame := m.list.Styles.Title.GetHorizontalFrameSize() + m.list.Styles.TitleBar.GetHorizontalFrameSize()
@@ -104,6 +109,8 @@ func (m *Model) layout() {
 	// One extra column is for the cursor after the last character.
 	frame := searchBoxStyle.GetHorizontalFrameSize() + lipgloss.Width(m.textInput.Prompt) + 1
 	m.textInput.Width = max(m.width-frame, 1)
+
+	m.layoutVideo()
 }
 
 func (m Model) View() string {
@@ -137,13 +144,23 @@ func (m Model) View() string {
 func (m Model) bodyView() string {
 	switch {
 	case m.showHelp:
-		return helpView()
+		return m.helpView()
+	case m.video != nil && m.fullVideo():
+		return m.videoView()
+	case m.video != nil:
+		return lipgloss.JoinHorizontal(lipgloss.Top, m.videoView(), strings.Repeat(" ", columnGap), m.resultsView())
+	}
+	return m.resultsView()
+}
+
+func (m Model) resultsView() string {
+	switch {
 	case m.state == StateSearching:
 		return fmt.Sprintf(" %s Searching YouTube via yt-dlp for %s...", m.spinner.View(), m.activeLabel)
 	case len(m.list.Items()) == 0:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("248")).
 			Render("  Type a search or paste a YouTube link above and press Enter to search YouTube.\n  Videos play in mpv, or the player chosen with -m.")
-	case m.split():
+	case m.showsCard():
 		return lipgloss.JoinHorizontal(lipgloss.Top, m.list.View(), strings.Repeat(" ", columnGap), m.cardView())
 	}
 	return m.list.View()
@@ -177,12 +194,16 @@ func (m Model) statusView() string {
 	return ""
 }
 
-func helpView() string {
-	lines := []string{cardTitleStyle.Render("  Keys")}
-	for _, k := range helpKeys() {
-		lines = append(lines, fmt.Sprintf("  %s %s", keyStyle.Width(9).Render(k.Help().Key), k.Help().Desc))
+func (m Model) helpView() string {
+	column := func(title string, bindings []key.Binding) string {
+		lines := []string{cardTitleStyle.Render("  " + title)}
+		for _, k := range bindings {
+			lines = append(lines, fmt.Sprintf("  %s %s", keyStyle.Width(9).Render(k.Help().Key), k.Help().Desc))
+		}
+		return strings.Join(lines, "\n")
 	}
-	return strings.Join(lines, "\n")
+	return lipgloss.JoinHorizontal(lipgloss.Top,
+		column("Keys", helpKeys()), "    ", column("While playing here", videoKeys()))
 }
 
 func (m Model) cardView() string {
