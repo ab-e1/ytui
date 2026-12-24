@@ -3,6 +3,9 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image"
+	"slices"
+	"strings"
 	"ytui/internal/model"
 	"ytui/internal/thumb"
 	"ytui/internal/ytdlp"
@@ -13,206 +16,387 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// ThumbMsg delivers a downloaded thumbnail.
 type ThumbMsg struct {
-	SearchSeq uint64
-	VideoID   string
-	Art       []string
-	Err       error
+	VideoID string
+	Image   image.Image
+	Err     error
 }
 
-func fetchThumbnailsBatchCmd(ctx context.Context, searchSeq uint64, videos []model.Video, cols, rows int) tea.Cmd {
+// noticeMsg reports the outcome of a background action in the status line.
+type noticeMsg struct {
+	text string
+	err  error
+}
+
+func fetchThumbnailsCmd(ctx context.Context, videos []model.Video) tea.Cmd {
 	var cmds []tea.Cmd
 	sem := make(chan struct{}, 4)
 
 	for _, v := range videos {
-		vID := v.ID
-		thumbURL := v.ThumbnailURL
-
 		cmds = append(cmds, func() tea.Msg {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			art, err := thumb.FetchAndRender(ctx, vID, thumbURL, cols, rows)
-			return ThumbMsg{
-				SearchSeq: searchSeq,
-				VideoID:   vID,
-				Art:       art,
-				Err:       err,
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return ThumbMsg{VideoID: v.ID, Err: ctx.Err()}
 			}
+			img, err := thumb.Fetch(ctx, v.ID, v.ThumbnailURL)
+			return ThumbMsg{VideoID: v.ID, Image: img, Err: err}
 		})
 	}
-
 	return tea.Batch(cmds...)
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmds []tea.Cmd
+	cmd := m.handle(msg)
+	m.updatePreview()
+	return m, cmd
+}
 
+func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-
-		// Split screen adjustments
-		if msg.Width >= 90 {
-			leftWidth := (msg.Width * 55) / 100
-			m.list.SetSize(leftWidth, msg.Height-6)
-		} else {
-			m.list.SetSize(msg.Width, msg.Height-6)
-		}
-
-		m.textInput.Width = msg.Width - 10
-		if m.textInput.Width < 20 {
-			m.textInput.Width = 20
-		}
+		m.width, m.height = msg.Width, msg.Height
+		m.layout()
+		return nil
 
 	case tea.KeyMsg:
-		switch {
-		case key.Matches(msg, keys.Quit):
-			if m.cancelSearch != nil {
-				m.cancelSearch()
-			}
-			return m, tea.Quit
-		}
-
-		switch m.state {
-		case StateSearchInput:
-			switch msg.Type {
-			case tea.KeyEnter:
-				query := m.textInput.Value()
-				if query != "" {
-					if m.cancelSearch != nil {
-						m.cancelSearch()
-					}
-					ctx, cancel := context.WithCancel(context.Background())
-					m.cancelSearch = cancel
-					m.activeQuery = query
-					m.state = StateSearching
-					m.err = nil
-					m.statusMsg = fmt.Sprintf("Searching for '%s'...", query)
-
-					return m, tea.Batch(m.spinner.Tick, ytdlp.SearchCmd(ctx, query, m.searchLimit))
-				}
-			case tea.KeyEsc:
-				if len(m.list.Items()) > 0 {
-					m.state = StateResults
-					m.textInput.Blur()
-					return m, nil
-				}
-			}
-
-			var cmd tea.Cmd
-			m.textInput, cmd = m.textInput.Update(msg)
-			return m, cmd
-
-		case StateSearching:
-			if key.Matches(msg, keys.Back) {
-				if m.cancelSearch != nil {
-					m.cancelSearch()
-					m.cancelSearch = nil
-				}
-				m.statusMsg = "Search cancelled"
-				if len(m.list.Items()) > 0 {
-					m.state = StateResults
-				} else {
-					m.state = StateSearchInput
-					m.textInput.Focus()
-				}
-				return m, nil
-			}
-
-		case StateResults:
-			if m.list.FilterState() == list.Filtering {
-				var cmd tea.Cmd
-				m.list, cmd = m.list.Update(msg)
-				return m, cmd
-			}
-
-			switch {
-			case key.Matches(msg, keys.Search):
-				m.state = StateSearchInput
-				m.textInput.Focus()
-				return m, nil
-
-			case key.Matches(msg, keys.Back):
-				m.state = StateSearchInput
-				m.textInput.Focus()
-				return m, nil
-
-			case key.Matches(msg, keys.Play):
-				selectedItem := m.list.SelectedItem()
-				if selectedItem != nil {
-					if video, ok := selectedItem.(model.Video); ok {
-						m.statusMsg = fmt.Sprintf("Playing '%s' in mpv...", video.Title)
-						return m, ytdlp.PlayVideoCmd(m.playerBinary, video.URL)
-					}
-				}
-			}
-
-			var cmd tea.Cmd
-			m.list, cmd = m.list.Update(msg)
-			return m, cmd
-		}
+		return m.handleKey(msg)
 
 	case ytdlp.SearchResultMsg:
-		m.cancelSearch = nil
-		if msg.Err != nil {
-			m.err = msg.Err
-			m.statusMsg = fmt.Sprintf("Search error: %v", msg.Err)
-			if len(m.list.Items()) > 0 {
-				m.state = StateResults
-			} else {
-				m.state = StateSearchInput
-				m.textInput.Focus()
-			}
-			return m, nil
-		}
-
-		m.searchSeq++
-		m.thumbCache = make(map[string][]string)
-
-		items := make([]list.Item, len(msg.Videos))
-		for i, v := range msg.Videos {
-			items[i] = v
-		}
-
-		m.list.SetItems(items)
-		m.list.ResetSelected()
-		m.state = StateResults
-		m.err = nil
-		m.textInput.Blur()
-		m.statusMsg = fmt.Sprintf("Found %d results for '%s'", len(msg.Videos), msg.Query)
-
-		// Fetch large 32x10 preview thumbnails
-		thumbCmd := fetchThumbnailsBatchCmd(context.Background(), m.searchSeq, msg.Videos, 32, 10)
-		return m, thumbCmd
+		return m.handleResults(msg)
 
 	case ThumbMsg:
-		if msg.SearchSeq != m.searchSeq {
-			return m, nil
-		}
 		if msg.Err == nil {
-			m.thumbCache[msg.VideoID] = msg.Art
+			m.images[msg.VideoID] = msg.Image
 		}
-		return m, nil
+		return nil
 
 	case ytdlp.PlayFinishedMsg:
 		if msg.Err != nil {
 			m.err = msg.Err
-			m.statusMsg = fmt.Sprintf("Playback stopped with error: %v", msg.Err)
-		} else {
-			m.err = nil
-			m.statusMsg = "Finished playback"
+			return nil
 		}
-		return m, nil
+		m.setStatus("Finished playback")
+		m.noteHistory(m.history.MarkWatched(msg.Video.ID))
+		return nil
+
+	case noticeMsg:
+		m.setStatus(msg.text)
+		m.err = msg.err
+		return nil
 
 	case spinner.TickMsg:
-		if m.state == StateSearching {
-			var cmd tea.Cmd
-			m.spinner, cmd = m.spinner.Update(msg)
-			cmds = append(cmds, cmd)
+		if m.state != StateSearching && !m.loadingMore {
+			return nil
+		}
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return cmd
+
+	case list.FilterMatchesMsg:
+		var cmd tea.Cmd
+		m.list, cmd = m.list.Update(msg)
+		if m.keepID != "" {
+			m.selectVideo(m.keepID)
+			m.keepID = ""
+		}
+		return cmd
+	}
+
+	// Anything else is internal to the components, such as cursor blinking.
+	var inputCmd, listCmd tea.Cmd
+	m.textInput, inputCmd = m.textInput.Update(msg)
+	m.list, listCmd = m.list.Update(msg)
+	return tea.Batch(inputCmd, listCmd)
+}
+
+func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
+	if key.Matches(msg, keys.ForceQuit) {
+		return m.quit()
+	}
+
+	// While text is being typed, letters are text and not commands.
+	if m.state == StateSearchInput {
+		return m.handleInputKey(msg)
+	}
+	if m.state == StateResults && m.list.SettingFilter() {
+		m.keepID = ""
+		var cmd tea.Cmd
+		m.list, cmd = m.list.Update(msg)
+		return cmd
+	}
+
+	if key.Matches(msg, keys.Quit) {
+		return m.quit()
+	}
+	if m.showHelp {
+		if key.Matches(msg, keys.Help, keys.Back) {
+			m.showHelp = false
+		}
+		return nil
+	}
+	if m.state == StateSearching {
+		if key.Matches(msg, keys.Back) {
+			m.stopSearch()
+			m.setStatus("Search cancelled")
+			return m.leaveSearch()
+		}
+		return nil
+	}
+	return m.handleResultsKey(msg)
+}
+
+func (m *Model) handleInputKey(msg tea.KeyMsg) tea.Cmd {
+	switch {
+	case key.Matches(msg, keys.Submit):
+		if query := strings.TrimSpace(m.textInput.Value()); query != "" {
+			return m.startSearch(query)
+		}
+		return nil
+	case key.Matches(msg, keys.Back):
+		if len(m.list.Items()) > 0 {
+			return m.leaveSearch()
+		}
+		return nil
+	case key.Matches(msg, keys.Older):
+		m.recallSearch(m.recall + 1)
+		return nil
+	case key.Matches(msg, keys.Newer):
+		m.recallSearch(m.recall - 1)
+		return nil
+	}
+
+	var cmd tea.Cmd
+	m.textInput, cmd = m.textInput.Update(msg)
+	return cmd
+}
+
+func (m *Model) handleResultsKey(msg tea.KeyMsg) tea.Cmd {
+	switch {
+	case key.Matches(msg, keys.Search):
+		return m.focusSearch()
+	case key.Matches(msg, keys.Help):
+		m.showHelp = true
+		return nil
+	case key.Matches(msg, keys.More):
+		return m.loadMore()
+	case key.Matches(msg, keys.Back):
+		// Undo one thing at a time: loading, then the filter, then leave.
+		if m.loadingMore {
+			m.stopSearch()
+			m.setStatus("Cancelled loading more results")
+			return nil
+		}
+		if !m.list.IsFiltered() {
+			return m.focusSearch()
 		}
 	}
 
-	return m, tea.Batch(cmds...)
+	if video, ok := m.list.SelectedItem().(model.Video); ok {
+		switch {
+		case key.Matches(msg, keys.Play):
+			return m.play(video, false)
+		case key.Matches(msg, keys.Audio):
+			return m.play(video, true)
+		case key.Matches(msg, keys.Copy):
+			copyText := m.copyText
+			return func() tea.Msg {
+				viaTerminal, err := copyText(video.URL)
+				if viaTerminal {
+					return noticeMsg{"Asked the terminal to copy " + video.URL, err}
+				}
+				return noticeMsg{"Copied " + video.URL, err}
+			}
+		case key.Matches(msg, keys.Open):
+			openURL := m.openURL
+			return func() tea.Msg {
+				return noticeMsg{"Opened in browser: " + video.Title, openURL(video.URL)}
+			}
+		}
+	}
+
+	var cmd tea.Cmd
+	m.list, cmd = m.list.Update(msg)
+	return cmd
+}
+
+func (m *Model) startSearch(query string) tea.Cmd {
+	m.state = StateSearching
+	m.activeQuery = query
+	m.recall = 0
+	m.textInput.Blur()
+	m.setStatus("")
+	return m.runSearch(query, m.limit)
+}
+
+// loadMore repeats the search with a higher limit, because yt-dlp can't
+// continue a previous one. Known videos are skipped when results arrive.
+func (m *Model) loadMore() tea.Cmd {
+	if m.loadingMore || m.resultQuery == "" {
+		return nil
+	}
+	cmd := m.runSearch(m.resultQuery, m.requested+m.limit)
+	m.loadingMore = true
+	m.setStatus("Loading more results...")
+	return cmd
+}
+
+func (m *Model) runSearch(query string, limit int) tea.Cmd {
+	m.stopSearch()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelSearch = cancel
+	return tea.Batch(m.spinner.Tick, ytdlp.SearchCmd(ctx, m.searchSeq, query, limit))
+}
+
+// stopSearch cancels the search in flight, if any, and disowns its reply.
+func (m *Model) stopSearch() {
+	if m.cancelSearch != nil {
+		m.cancelSearch()
+		m.cancelSearch = nil
+	}
+	m.searchSeq++
+	m.loadingMore = false
+}
+
+func (m *Model) handleResults(msg ytdlp.SearchResultMsg) tea.Cmd {
+	if msg.Seq != m.searchSeq {
+		return nil
+	}
+	more := m.loadingMore
+	m.stopSearch()
+
+	if msg.Err != nil {
+		m.setStatus("")
+		m.err = msg.Err
+		if more {
+			return nil
+		}
+		return m.leaveSearch()
+	}
+	if more {
+		return m.appendResults(msg.Videos)
+	}
+
+	if m.cancelThumbs != nil {
+		m.cancelThumbs()
+	}
+	m.thumbCtx, m.cancelThumbs = context.WithCancel(context.Background())
+	m.images = make(map[string]image.Image)
+
+	m.resultQuery = msg.Query
+	m.requested = m.limit
+	m.keepID = ""
+	m.list.ResetFilter()
+	m.list.SetItems(toItems(msg.Videos))
+	m.list.ResetSelected()
+	m.setStatus(fmt.Sprintf("Found %s for '%s'", countResults(len(msg.Videos)), msg.Query))
+	m.noteHistory(m.history.AddSearch(msg.Query))
+	return tea.Batch(m.leaveSearch(), fetchThumbnailsCmd(m.thumbCtx, msg.Videos))
+}
+
+func (m *Model) appendResults(videos []model.Video) tea.Cmd {
+	m.requested += m.limit
+
+	items := m.list.Items()
+	known := make(map[string]bool, len(items))
+	for _, item := range items {
+		known[item.(model.Video).ID] = true
+	}
+	videos = slices.DeleteFunc(videos, func(v model.Video) bool { return known[v.ID] })
+	if len(videos) == 0 {
+		m.setStatus("No more results")
+		return nil
+	}
+
+	if selected, ok := m.list.SelectedItem().(model.Video); ok && m.list.FilterState() != list.Unfiltered {
+		m.keepID = selected.ID
+	}
+	filterCmd := m.list.SetItems(slices.Concat(items, toItems(videos)))
+	m.setStatus(fmt.Sprintf("Added %s", countResults(len(videos))))
+	return tea.Batch(filterCmd, fetchThumbnailsCmd(m.thumbCtx, videos))
+}
+
+func (m *Model) play(video model.Video, audioOnly bool) tea.Cmd {
+	m.setStatus(fmt.Sprintf("Playing '%s' in %s...", video.Title, ytdlp.PlayerName(m.player)))
+	return ytdlp.PlayVideoCmd(m.player, video, audioOnly)
+}
+
+// leaveSearch returns to the results, or to the search box if there are none.
+func (m *Model) leaveSearch() tea.Cmd {
+	if len(m.list.Items()) == 0 {
+		return m.focusSearch()
+	}
+	m.state = StateResults
+	m.textInput.Blur()
+	return nil
+}
+
+func (m *Model) focusSearch() tea.Cmd {
+	m.state = StateSearchInput
+	m.recall = 0
+	return m.textInput.Focus()
+}
+
+// recallSearch shows the n-th most recent search; 0 is the unsent draft.
+func (m *Model) recallSearch(n int) {
+	past := m.history.Searches()
+	if n < 0 || n > len(past) {
+		return
+	}
+	if m.recall == 0 {
+		m.draft = m.textInput.Value()
+	}
+	m.recall = n
+	if n == 0 {
+		m.textInput.SetValue(m.draft)
+	} else {
+		m.textInput.SetValue(past[len(past)-n])
+	}
+	m.textInput.CursorEnd()
+}
+
+func (m *Model) selectVideo(id string) {
+	for i, item := range m.list.VisibleItems() {
+		if item.(model.Video).ID == id {
+			m.list.Select(i)
+			return
+		}
+	}
+}
+
+func (m *Model) quit() tea.Cmd {
+	m.stopSearch()
+	if m.cancelThumbs != nil {
+		m.cancelThumbs()
+	}
+	return tea.Quit
+}
+
+func (m *Model) setStatus(s string) {
+	m.statusMsg = s
+	m.err = nil
+}
+
+// noteHistory mentions a history problem without treating it as a failure.
+func (m *Model) noteHistory(err error) {
+	if err != nil {
+		m.statusMsg += fmt.Sprintf(" (history not saved: %v)", err)
+	}
+}
+
+func toItems(videos []model.Video) []list.Item {
+	items := make([]list.Item, len(videos))
+	for i, v := range videos {
+		items[i] = v
+	}
+	return items
+}
+
+func countResults(n int) string {
+	if n == 1 {
+		return "1 result"
+	}
+	return fmt.Sprintf("%d results", n)
 }

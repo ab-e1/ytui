@@ -3,7 +3,9 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // Video represents a YouTube video result item.
@@ -15,6 +17,12 @@ type Video struct {
 	ThumbnailURL string `json:"thumbnail"`
 	URL          string `json:"url"`
 	WebpageURL   string `json:"webpage_url"`
+
+	Views    int64     // 0 when unknown
+	Watching int64     // current viewers of a live stream, 0 when unknown
+	Uploaded time.Time // approximate; zero when unknown
+	Live     bool
+	Upcoming bool
 }
 
 // rawYTDLPItem matches the JSON object schema output by yt-dlp --dump-json --flat-playlist
@@ -32,6 +40,12 @@ type rawYTDLPItem struct {
 	} `json:"thumbnails"`
 	URL        string `json:"url"`
 	WebpageURL string `json:"webpage_url"`
+
+	ViewCount           *float64 `json:"view_count"`
+	ConcurrentViewCount *float64 `json:"concurrent_view_count"`
+	Timestamp           *float64 `json:"timestamp"`
+	UploadDate          string   `json:"upload_date"`
+	LiveStatus          string   `json:"live_status"`
 }
 
 // ParseYTDLPItem parses a single JSON line output by yt-dlp flat playlist search.
@@ -54,9 +68,9 @@ func ParseYTDLPItem(data []byte) (*Video, error) {
 		return nil, fmt.Errorf("missing video ID")
 	}
 
-	channel := item.Channel
+	channel := cleanText(item.Channel)
 	if channel == "" {
-		channel = item.Uploader
+		channel = cleanText(item.Uploader)
 	}
 	if channel == "" {
 		channel = "Unknown Channel"
@@ -83,32 +97,118 @@ func ParseYTDLPItem(data []byte) (*Video, error) {
 	}
 
 	webURL := item.WebpageURL
-	if webURL == "" {
-		if item.URL != "" && (len(item.URL) > 10 || item.URL == videoID) {
-			if len(item.URL) == 11 {
-				webURL = "https://www.youtube.com/watch?v=" + item.URL
-			} else {
-				webURL = item.URL
-			}
-		} else {
-			webURL = "https://www.youtube.com/watch?v=" + videoID
-		}
+	if !isHTTP(webURL) {
+		webURL = item.URL
+	}
+	if !isHTTP(webURL) {
+		webURL = "https://www.youtube.com/watch?v=" + videoID
 	}
 
-	title := item.Title
+	title := cleanText(item.Title)
 	if title == "" {
 		title = "Untitled Video (" + videoID + ")"
 	}
 
-	return &Video{
-		ID:           videoID,
+	video := &Video{
+		ID:           cleanText(videoID),
 		Title:        title,
 		Channel:      channel,
-		Duration:     durStr,
+		Duration:     cleanText(durStr),
 		ThumbnailURL: thumb,
 		URL:          webURL,
 		WebpageURL:   webURL,
-	}, nil
+		Live:         item.LiveStatus == "is_live",
+		Upcoming:     item.LiveStatus == "is_upcoming",
+	}
+	if item.ViewCount != nil {
+		video.Views = int64(*item.ViewCount)
+	}
+	if item.ConcurrentViewCount != nil {
+		video.Watching = int64(*item.ConcurrentViewCount)
+	}
+	if item.Timestamp != nil {
+		video.Uploaded = time.Unix(int64(*item.Timestamp), 0).UTC()
+	} else if t, err := time.Parse("20060102", item.UploadDate); err == nil {
+		video.Uploaded = t
+	}
+	return video, nil
+}
+
+func isHTTP(u string) bool {
+	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")
+}
+
+// cleanText makes remote text safe to print on one terminal line: control
+// characters could otherwise inject escape sequences, and bidirectional
+// overrides could scramble the rest of the row.
+func cleanText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+			return -1
+		case unicode.IsControl(r), r == 0x2028, r == 0x2029:
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// FormatCount shortens a count the way YouTube does: 950, 1.2K, 34M.
+func FormatCount(n int64) string {
+	for _, u := range []struct {
+		size   int64
+		suffix string
+	}{{1e9, "B"}, {1e6, "M"}, {1e3, "K"}} {
+		if n < u.size {
+			continue
+		}
+		whole, tenth := n/u.size, n%u.size*10/u.size
+		if whole < 10 && tenth > 0 {
+			return fmt.Sprintf("%d.%d%s", whole, tenth, u.suffix)
+		}
+		return fmt.Sprintf("%d%s", whole, u.suffix)
+	}
+	return fmt.Sprint(n)
+}
+
+// FormatAge describes how long ago t was. yt-dlp only knows approximate dates
+// in search results ("3 years ago"), so nothing finer than that is shown.
+func FormatAge(t, now time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	age := max(now.Sub(t), 0)
+	days := int(age / (24 * time.Hour))
+	if t.Unix()%86400 == 0 {
+		// Only the day is known: round to the nearest one.
+		days = int((age + 12*time.Hour) / (24 * time.Hour))
+		if days == 0 {
+			return "today"
+		}
+	}
+	switch {
+	case days >= 365:
+		return ago(days/365, "year")
+	case days >= 28:
+		return ago((days+2)/30, "month") // +2 absorbs short months
+	case days >= 7:
+		return ago(days/7, "week")
+	case days >= 1:
+		return ago(days, "day")
+	case age >= time.Hour:
+		return ago(int(age/time.Hour), "hour")
+	case age >= time.Minute:
+		return ago(int(age/time.Minute), "minute")
+	}
+	return "just now"
+}
+
+func ago(n int, unit string) string {
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf("%d %s ago", n, unit)
 }
 
 func formatDuration(seconds int) string {

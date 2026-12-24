@@ -2,28 +2,56 @@ package ui
 
 import "github.com/charmbracelet/bubbles/key"
 
-type keyMap struct {
-	Search key.Binding
-	Play   key.Binding
-	Back   key.Binding
-	Quit   key.Binding
+func bind(help, desc string, keys ...string) key.Binding {
+	return key.NewBinding(key.WithKeys(keys...), key.WithHelp(help, desc))
 }
 
-var keys = keyMap{
-	Search: key.NewBinding(
-		key.WithKeys("/"),
-		key.WithHelp("/", "new search"),
-	),
-	Play: key.NewBinding(
-		key.WithKeys("enter"),
-		key.WithHelp("enter", "play video"),
-	),
-	Back: key.NewBinding(
-		key.WithKeys("esc"),
-		key.WithHelp("esc", "back/cancel"),
-	),
-	Quit: key.NewBinding(
-		key.WithKeys("q", "ctrl+c"),
-		key.WithHelp("q", "quit"),
-	),
+var keys = struct {
+	Search, Play, Audio, More, Filter, Copy, Open, Help, Back, Quit, ForceQuit key.Binding
+	Submit, Older, Newer                                                       key.Binding
+	Move, Page, Ends                                                           key.Binding
+}{
+	Search:    bind("/", "search", "/"),
+	Play:      bind("enter", "play", "enter"),
+	Audio:     bind("a", "audio only", "a"),
+	More:      bind("m", "more results", "m"),
+	Filter:    bind("f", "filter", "f"),
+	Copy:      bind("y", "copy link", "y"),
+	Open:      bind("o", "open in browser", "o"),
+	Help:      bind("?", "help", "?"),
+	Back:      bind("esc", "back/cancel", "esc"),
+	Quit:      bind("q", "quit", "q"),
+	ForceQuit: bind("ctrl+c", "quit", "ctrl+c"),
+
+	Submit: bind("enter", "search", "enter"),
+	Older:  bind("↑", "past searches", "up"),
+	Newer:  bind("↓", "newer search", "down"),
+
+	// Handled by the list; listed here for the help screen.
+	Move: bind("↑/↓ k/j", "move", "up", "down", "k", "j"),
+	Page: bind("←/→ h/l", "previous/next page", "left", "right", "h", "l"),
+	Ends: bind("g/G", "first/last", "g", "G"),
+}
+
+// hints are the most useful keys right now, most important first because
+// narrow terminals only have room for the first few.
+func (m Model) hints() []key.Binding {
+	switch {
+	case m.showHelp:
+		return []key.Binding{keys.Back, keys.Quit}
+	case m.state == StateSearchInput:
+		return []key.Binding{keys.Submit, keys.Older, keys.Back, keys.ForceQuit}
+	case m.state == StateSearching:
+		return []key.Binding{keys.Back, keys.Quit}
+	case m.list.SettingFilter():
+		return []key.Binding{bind("enter", "apply filter"), keys.Back}
+	}
+	return []key.Binding{keys.Play, keys.Search, keys.Help, keys.Quit, keys.Audio, keys.More, keys.Filter}
+}
+
+func helpKeys() []key.Binding {
+	return []key.Binding{
+		keys.Play, keys.Audio, keys.Copy, keys.Open, keys.Search, keys.More, keys.Filter,
+		keys.Move, keys.Page, keys.Ends, keys.Back, keys.Help, keys.Quit,
+	}
 }

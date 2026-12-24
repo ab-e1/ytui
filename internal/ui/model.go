@@ -2,9 +2,10 @@ package ui
 
 import (
 	"context"
-	"fmt"
-	"io"
-	"ytui/internal/model"
+	"image"
+	"ytui/internal/desktop"
+	"ytui/internal/history"
+	"ytui/internal/thumb"
 
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -21,94 +22,110 @@ const (
 	StateResults
 )
 
+// Options configures a new Model.
+type Options struct {
+	Query      string         // searched on startup if not empty
+	Limit      int            // results per search, and per "more"
+	Player     string         // media player binary
+	ThumbSizes []thumb.Size   // preferred thumbnail size first
+	History    *history.Store // nil keeps history in memory
+	Notice     string         // shown in the status line on startup
+}
+
 type Model struct {
-	state        SessionState
-	textInput    textinput.Model
-	list         list.Model
-	spinner      spinner.Model
-	searchLimit  int
-	playerBinary string
+	state     SessionState
+	showHelp  bool
+	textInput textinput.Model
+	list      list.Model
+	spinner   spinner.Model
+	initCmd   tea.Cmd
 
-	activeQuery  string
+	limit      int
+	player     string
+	history    *history.Store
+	thumbSizes []thumb.Size
+	copyText   func(string) (bool, error)
+	openURL    func(string) error
+
+	// The search in flight. Replies whose sequence number isn't searchSeq
+	// belong to a cancelled search and are ignored.
 	searchSeq    uint64
-	thumbCache   map[string][]string
+	activeQuery  string
 	cancelSearch context.CancelFunc
-	statusMsg    string
-	err          error
-	width        int
-	height       int
+	loadingMore  bool
+
+	resultQuery string // the query the list shows results for
+	requested   int    // how many results have been asked for
+	keepID      string // video to reselect once the filter has been re-applied
+
+	recall int    // position while browsing past searches, 0 for the draft
+	draft  string // what was typed before browsing them
+
+	images       map[string]image.Image
+	thumbCtx     context.Context
+	cancelThumbs context.CancelFunc
+	preview      preview
+
+	statusMsg string
+	err       error
+	width     int
+	height    int
 }
 
-type itemDelegate struct{}
-
-func (d itemDelegate) Height() int                               { return 2 }
-func (d itemDelegate) Spacing() int                              { return 0 }
-func (d itemDelegate) Update(msg tea.Msg, m *list.Model) tea.Cmd { return nil }
-
-func (d itemDelegate) Render(w io.Writer, m list.Model, index int, listItem list.Item) {
-	v, ok := listItem.(model.Video)
-	if !ok {
-		return
-	}
-
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15"))
-	selectedTitleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
-	metaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("243"))
-	selectedMetaStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("213"))
-
-	isIndexSelected := index == m.Index()
-
-	var title, meta string
-	if isIndexSelected {
-		title = selectedTitleStyle.Render("▶ " + v.Title)
-		meta = selectedMetaStyle.Render(fmt.Sprintf("   %s • %s", v.Channel, v.Duration))
-	} else {
-		title = titleStyle.Render("  " + v.Title)
-		meta = metaStyle.Render(fmt.Sprintf("   %s • %s", v.Channel, v.Duration))
-	}
-
-	fmt.Fprintf(w, "%s\n%s", title, meta)
+// preview is the selected video's thumbnail, rendered at the current size.
+type preview struct {
+	id    string
+	size  thumb.Size
+	lines []string
 }
 
-func NewModel(initialQuery string, limit int, player string, thumbSize string) Model {
+func NewModel(opts Options) Model {
 	ti := textinput.New()
 	ti.Placeholder = "Search YouTube..."
-	ti.Focus()
 	ti.CharLimit = 156
-	ti.Width = 50
+	ti.Focus()
 
 	s := spinner.New()
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
-	cache := make(map[string][]string)
+	if opts.History == nil {
+		opts.History, _ = history.Open("")
+	}
 
-	l := list.New([]list.Item{}, itemDelegate{}, 80, 20)
+	l := list.New(nil, itemDelegate{history: opts.History}, 0, 0)
 	l.Title = "YouTube Search Results"
 	l.SetShowStatusBar(false)
-	l.SetFilteringEnabled(true)
+	l.SetShowHelp(false)
+	l.DisableQuitKeybindings()
+	l.KeyMap.Filter = keys.Filter
+	l.KeyMap.NextPage.SetKeys("right", "l", "pgdown", "d") // without "f", which filters
 	l.Styles.Title = lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("62")).Foreground(lipgloss.Color("230")).Padding(0, 1)
 
-	state := StateSearchInput
-	if initialQuery != "" {
-		state = StateSearching
+	m := Model{
+		textInput:  ti,
+		list:       l,
+		spinner:    s,
+		limit:      opts.Limit,
+		player:     opts.Player,
+		history:    opts.History,
+		thumbSizes: opts.ThumbSizes,
+		copyText:   desktop.Copy,
+		openURL:    desktop.OpenURL,
+		images:     make(map[string]image.Image),
+		statusMsg:  opts.Notice,
+		width:      80,
+		height:     24,
 	}
-
-	return Model{
-		state:        state,
-		textInput:    ti,
-		list:         l,
-		spinner:      s,
-		searchLimit:  limit,
-		playerBinary: player,
-		activeQuery:  initialQuery,
-		thumbCache:   cache,
+	m.initCmd = textinput.Blink
+	if opts.Query != "" {
+		m.textInput.SetValue(opts.Query)
+		m.initCmd = m.startSearch(opts.Query)
 	}
+	m.layout()
+	return m
 }
 
 func (m Model) Init() tea.Cmd {
-	if m.activeQuery != "" {
-		return tea.Batch(m.spinner.Tick, textinput.Blink)
-	}
-	return textinput.Blink
+	return m.initCmd
 }
