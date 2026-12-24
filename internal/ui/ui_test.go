@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 )
 
 func newModel(query string) Model {
-	return NewModel(Options{Query: query, Limit: 5, Player: "mpv", ThumbSizes: thumb.SizesUpTo("large")})
+	return NewModel(Options{Query: query, Limit: 5, Player: "mpv", ThumbCols: 48})
 }
 
 func send(m Model, msg tea.Msg) (Model, tea.Cmd) {
@@ -71,7 +72,7 @@ func videos(n int) []model.Video {
 	out := make([]model.Video, n)
 	for i := range out {
 		id := fmt.Sprintf("id%d", i)
-		out[i] = model.Video{ID: id, Title: fmt.Sprintf("Video %d", i), Channel: "Chan", Duration: "1:00", URL: "https://x/" + id}
+		out[i] = model.Video{ID: id, Title: fmt.Sprintf("Video %d", i), Channel: "Chan", Duration: "1:00", URL: "https://x/" + id, ChannelURL: "https://www.youtube.com/channel/UC1"}
 	}
 	return out
 }
@@ -148,7 +149,7 @@ func TestSearchErrorIsShown(t *testing.T) {
 func TestNewSearchCancelsThumbnails(t *testing.T) {
 	m := withResults(videos(2))
 	first := m.thumbCtx
-	m.startSearch("dogs")
+	m.startSearch("dogs", "dogs")
 	m, _ = send(m, ytdlp.SearchResultMsg{Seq: m.searchSeq, Query: "dogs", Videos: videos(1)})
 	if first.Err() == nil || m.thumbCtx.Err() != nil {
 		t.Error("only the old search's downloads should be cancelled")
@@ -162,6 +163,7 @@ func TestViewAlwaysFitsWindow(t *testing.T) {
 		nasty[i].Channel = strings.Repeat("channel", 20)
 		nasty[i].Uploaded = time.Now().AddDate(-1, 0, 0)
 		nasty[i].Views = 1e6
+		nasty[i].Description = strings.Repeat("説明 word ", 60)
 		nasty[i].Live = i%2 == 0
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 32, 18))
@@ -209,13 +211,13 @@ func TestPreviewFollowsSelectionAndSize(t *testing.T) {
 	m, _ := send(withResults(videos(3)), tea.WindowSizeMsg{Width: 160, Height: 50})
 	m, _ = send(m, ThumbMsg{VideoID: "id0", Image: img})
 	m, _ = send(m, ThumbMsg{VideoID: "id1", Image: img})
-	if m.preview.id != "id0" || m.preview.size != (thumb.Size{Cols: 48, Rows: 14}) {
-		t.Errorf("unexpected preview %v %v", m.preview.id, m.preview.size)
+	if m.preview.target != (previewTarget{"id0", thumb.Size{Cols: 48, Rows: 14}}) {
+		t.Errorf("unexpected preview %v %v", m.preview.target.id, m.preview.target.size)
 	}
 	m, _ = press(m, "down")
 	m, _ = send(m, tea.WindowSizeMsg{Width: 120, Height: 24})
-	if m.preview.id != "id1" || m.preview.size.Cols >= 48 || !strings.Contains(m.View(), "▀") {
-		t.Errorf("preview should shrink and stay visible: %v %v", m.preview.id, m.preview.size)
+	if m.preview.target.id != "id1" || m.preview.target.size.Cols >= 48 || !strings.Contains(m.View(), "▄") {
+		t.Errorf("preview should shrink and stay visible: %v %v", m.preview.target.id, m.preview.target.size)
 	}
 }
 
@@ -248,8 +250,8 @@ func TestLoadMore(t *testing.T) {
 		t.Fatal("m should load more in the background")
 	}
 	m, _ = send(m, ytdlp.SearchResultMsg{Seq: m.searchSeq, Query: "cats", Videos: videos(9)})
-	if len(m.list.Items()) != 9 || selectedID(m) != "id2" || m.requested != 10 {
-		t.Fatalf("%d items, selected %s, requested %d", len(m.list.Items()), selectedID(m), m.requested)
+	if len(m.list.Items()) != 9 || selectedID(m) != "id2" || m.results.requested != 10 {
+		t.Fatalf("%d items, selected %s, requested %d", len(m.list.Items()), selectedID(m), m.results.requested)
 	}
 
 	m, _ = press(m, "m")
@@ -321,5 +323,75 @@ func TestCopyAndOpen(t *testing.T) {
 	m, _ = send(m, cmd())
 	if opened != "https://x/id0" || m.err == nil {
 		t.Errorf("opened %q, err %v", opened, m.err)
+	}
+}
+
+func TestSharpPreviewAfterRest(t *testing.T) {
+	var term bytes.Buffer
+	m := withResults(videos(3))
+	m.kitty = thumb.NewKitty(&term, false)
+	img := image.NewRGBA(image.Rect(0, 0, 32, 18))
+	m, _ = send(m, tea.WindowSizeMsg{Width: 160, Height: 50})
+	m, _ = send(m, ThumbMsg{VideoID: "id0", Image: img})
+	m, _ = send(m, ThumbMsg{VideoID: "id1", Image: img})
+
+	// Moving on before the selection rests uploads nothing.
+	old := m.preview.seq
+	m, _ = press(m, "down")
+	if _, cmd := send(m, previewRestedMsg{old}); cmd != nil {
+		t.Error("a selection that was passed over should be left alone")
+	}
+	if !strings.Contains(m.View(), "▄") {
+		t.Error("blocks should show until the real image is ready")
+	}
+
+	m, _ = send(m, previewRestedMsg{m.preview.seq})
+	m, cmd := send(m, sharpThumbMsg{VideoID: "id1", Image: img})
+	for _, msg := range collect(cmd) {
+		m, _ = send(m, msg)
+	}
+	if !strings.Contains(m.View(), "\U0010EEEE") || !strings.Contains(term.String(), "\x1b_G") {
+		t.Error("the real image should replace the blocks")
+	}
+
+	// The late quick image must not undo it, and playback must renew it.
+	m, _ = send(m, ThumbMsg{VideoID: "id1", Image: img})
+	if !strings.Contains(m.View(), "\U0010EEEE") {
+		t.Error("the real image was lost")
+	}
+	seq := m.preview.seq
+	m, _ = send(m, ytdlp.PlayFinishedMsg{Video: videos(3)[1]})
+	if m.preview.seq == seq || strings.Contains(m.View(), "\U0010EEEE") {
+		t.Error("the image should be uploaded again after playback")
+	}
+}
+
+func TestChannelAndBack(t *testing.T) {
+	m, _ := press(withResults(videos(5)), "down", "down")
+	m, _ = press(m, "c")
+	if m.activeQuery != "https://www.youtube.com/channel/UC1/videos" {
+		t.Fatalf("searching %q", m.activeQuery)
+	}
+	m, _ = send(m, ytdlp.SearchResultMsg{Seq: m.searchSeq, Query: m.activeQuery, Videos: videos(2)})
+	if len(m.list.Items()) != 2 || !strings.Contains(m.View(), "Videos from Chan") {
+		t.Error("the channel's videos should be listed")
+	}
+	if n := len(m.history.Searches()); n != 1 {
+		t.Errorf("channels aren't searches, but history has %d entries", n)
+	}
+	m, _ = press(m, "esc")
+	if len(m.list.Items()) != 5 || selectedID(m) != "id2" || m.results.query != "cats" {
+		t.Errorf("esc should restore the results: %d items, %s", len(m.list.Items()), selectedID(m))
+	}
+	if m, _ = press(m, "esc"); m.state != StateSearchInput {
+		t.Error("the next esc should return to the search box")
+	}
+}
+
+func TestFailedChannelKeepsResults(t *testing.T) {
+	m, _ := press(withResults(videos(5)), "c")
+	m, _ = send(m, ytdlp.SearchResultMsg{Seq: m.searchSeq, Err: errors.New("gone")})
+	if len(m.list.Items()) != 5 || len(m.back) != 0 || m.err == nil {
+		t.Error("the results should stay when the channel can't be loaded")
 	}
 }

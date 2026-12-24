@@ -2,11 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"ytui/internal/model"
-	"ytui/internal/thumb"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -74,6 +75,7 @@ const (
 
 func (m Model) roomy() bool     { return m.height >= roomyHeight }
 func (m Model) split() bool     { return m.width >= splitWidth }
+func (m Model) showsCard() bool { return m.split() && m.video == nil }
 func (m Model) cardWidth() int  { return m.width - m.list.Width() - columnGap }
 func (m Model) cardInner() int  { return m.cardWidth() - cardStyle.GetHorizontalFrameSize() }
 func (m Model) cardHeight() int { return m.bodyHeight() - cardStyle.GetVerticalFrameSize() }
@@ -91,17 +93,24 @@ func (m Model) bodyHeight() int {
 	return max(h, 1)
 }
 
-// layout sizes the components to the window.
+// layout sizes the components to the window and the title to the list.
 func (m *Model) layout() {
 	listWidth := m.width
-	if m.split() {
+	switch {
+	case m.video != nil && !m.fullVideo():
+		listWidth = m.width - m.videoWidth() - columnGap
+	case m.split():
 		listWidth = m.width * 52 / 100
 	}
+	titleFrame := m.list.Styles.Title.GetHorizontalFrameSize() + m.list.Styles.TitleBar.GetHorizontalFrameSize()
+	m.list.Title = ansi.Truncate(m.results.title, max(listWidth-titleFrame, 0), "…")
 	m.list.SetSize(listWidth, m.bodyHeight())
 
 	// One extra column is for the cursor after the last character.
 	frame := searchBoxStyle.GetHorizontalFrameSize() + lipgloss.Width(m.textInput.Prompt) + 1
 	m.textInput.Width = max(m.width-frame, 1)
+
+	m.layoutVideo()
 }
 
 func (m Model) View() string {
@@ -135,13 +144,23 @@ func (m Model) View() string {
 func (m Model) bodyView() string {
 	switch {
 	case m.showHelp:
-		return helpView()
+		return m.helpView()
+	case m.video != nil && m.fullVideo():
+		return m.videoView()
+	case m.video != nil:
+		return lipgloss.JoinHorizontal(lipgloss.Top, m.videoView(), strings.Repeat(" ", columnGap), m.resultsView())
+	}
+	return m.resultsView()
+}
+
+func (m Model) resultsView() string {
+	switch {
 	case m.state == StateSearching:
-		return fmt.Sprintf(" %s Searching YouTube via yt-dlp for '%s'...", m.spinner.View(), m.activeQuery)
+		return fmt.Sprintf(" %s Searching YouTube via yt-dlp for %s...", m.spinner.View(), m.activeLabel)
 	case len(m.list.Items()) == 0:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("248")).
-			Render("  Type your search query above and press Enter to search YouTube.\n  Videos play in mpv, or the player chosen with -m.")
-	case m.split():
+			Render("  Type a search or paste a YouTube link above and press Enter to search YouTube.\n  Videos play in mpv, or the player chosen with -m.")
+	case m.showsCard():
 		return lipgloss.JoinHorizontal(lipgloss.Top, m.list.View(), strings.Repeat(" ", columnGap), m.cardView())
 	}
 	return m.list.View()
@@ -175,12 +194,16 @@ func (m Model) statusView() string {
 	return ""
 }
 
-func helpView() string {
-	lines := []string{cardTitleStyle.Render("  Keys")}
-	for _, k := range helpKeys() {
-		lines = append(lines, fmt.Sprintf("  %s %s", keyStyle.Width(9).Render(k.Help().Key), k.Help().Desc))
+func (m Model) helpView() string {
+	column := func(title string, bindings []key.Binding) string {
+		lines := []string{cardTitleStyle.Render("  " + title)}
+		for _, k := range bindings {
+			lines = append(lines, fmt.Sprintf("  %s %s", keyStyle.Width(9).Render(k.Help().Key), k.Help().Desc))
+		}
+		return strings.Join(lines, "\n")
 	}
-	return strings.Join(lines, "\n")
+	return lipgloss.JoinHorizontal(lipgloss.Top,
+		column("Keys", helpKeys()), "    ", column("While playing here", videoKeys()))
 }
 
 func (m Model) cardView() string {
@@ -190,19 +213,34 @@ func (m Model) cardView() string {
 		return card.Render("No video selected")
 	}
 
-	lines := m.cardText(video)
+	inner, height := m.cardInner(), m.cardHeight()
+	text := m.cardText(video)
+	var lines []string
 	if size := m.previewSize(video); size.Rows > 0 {
-		art := m.preview.lines
-		if m.preview.id != video.ID || m.preview.size != size {
+		lines = m.preview.lines
+		if m.preview.target != (previewTarget{video.ID, size}) || lines == nil {
 			row := lipgloss.NewStyle().Foreground(lipgloss.Color("236")).Render(strings.Repeat("░", size.Cols))
-			art = strings.Split(strings.Repeat(row+"\n", size.Rows-1)+row, "\n")
+			lines = slices.Repeat([]string{row}, size.Rows)
 		}
 		if m.roomy() {
-			art = append(art[:len(art):len(art)], "")
+			lines = append(slices.Clip(lines), "")
 		}
-		lines = append(art[:len(art):len(art)], lines...)
 	}
-	return card.Render(fit(strings.Join(lines, "\n"), m.cardInner(), m.cardHeight()))
+	lines = append(slices.Clip(lines), text...)
+
+	// Use what is left for the description, if it's enough to be worth reading.
+	if room := height - len(lines) - 1; room >= 2 && video.Description != "" {
+		wrapped := strings.Split(ansi.Wrap(video.Description, max(inner, 1), ""), "\n")
+		if len(wrapped) > room {
+			wrapped = wrapped[:room]
+			wrapped[room-1] = ansi.Truncate(wrapped[room-1], inner-1, "") + "…"
+		}
+		lines = append(lines, "")
+		for _, line := range wrapped {
+			lines = append(lines, cardMetaStyle.Render(line))
+		}
+	}
+	return card.Render(fit(strings.Join(lines, "\n"), inner, height))
 }
 
 // cardText is the part of the card below the thumbnail.
@@ -237,36 +275,6 @@ func (m Model) cardText(video model.Video) []string {
 	}
 	lines = append(lines, gap...)
 	return append(lines, cardActionStyle.Render("▶ Press ENTER to play"))
-}
-
-// previewSize picks the largest allowed thumbnail that fits next to the text,
-// or a zero Size if none does.
-func (m Model) previewSize(video model.Video) thumb.Size {
-	rows := m.cardHeight() - len(m.cardText(video))
-	if m.roomy() {
-		rows--
-	}
-	for _, size := range m.thumbSizes {
-		if size.Cols <= m.cardInner() && size.Rows <= rows {
-			return size
-		}
-	}
-	return thumb.Size{}
-}
-
-// updatePreview renders the selected video's thumbnail if it, or the space for
-// it, has changed.
-func (m *Model) updatePreview() {
-	video, ok := m.list.SelectedItem().(model.Video)
-	if !ok || !m.split() {
-		return
-	}
-	size := m.previewSize(video)
-	img := m.images[video.ID]
-	if img == nil || size.Rows == 0 || (m.preview.id == video.ID && m.preview.size == size) {
-		return
-	}
-	m.preview = preview{id: video.ID, size: size, lines: thumb.RenderHalfBlock(img, size.Cols, size.Rows)}
 }
 
 // fit cuts s down to the given number of columns and rows.

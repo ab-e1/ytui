@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 	"ytui/internal/model"
@@ -21,7 +22,8 @@ type SearchResultMsg struct {
 	Err    error
 }
 
-// SearchCmd searches YouTube through yt-dlp for up to limit videos.
+// SearchCmd searches YouTube through yt-dlp for up to limit videos. If query is
+// a YouTube link, it lists that video, playlist or channel instead.
 func SearchCmd(ctx context.Context, seq uint64, query string, limit int) tea.Cmd {
 	return func() tea.Msg {
 		videos, err := search(ctx, query, limit)
@@ -36,8 +38,13 @@ func search(ctx context.Context, query string, limit int) ([]model.Video, error)
 	}
 
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, path,
-		fmt.Sprintf("ytsearch%d:%s", limit, query),
+	target := fmt.Sprintf("ytsearch%d:%s", limit, query)
+	if link, ok := model.YouTubeURL(query); ok {
+		target = link
+	}
+	cmd := exec.CommandContext(ctx, path, target,
+		"--playlist-end", strconv.Itoa(limit),
+		"--no-playlist", // for links to a video that is part of a playlist
 		"--dump-json", "--flat-playlist", "--no-warnings",
 		"--extractor-args", "youtubetab:approximate_date",
 	)

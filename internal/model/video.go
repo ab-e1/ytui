@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -23,6 +24,9 @@ type Video struct {
 	Uploaded time.Time // approximate; zero when unknown
 	Live     bool
 	Upcoming bool
+
+	Description string
+	ChannelURL  string // empty when unknown
 }
 
 // rawYTDLPItem matches the JSON object schema output by yt-dlp --dump-json --flat-playlist
@@ -46,6 +50,12 @@ type rawYTDLPItem struct {
 	Timestamp           *float64 `json:"timestamp"`
 	UploadDate          string   `json:"upload_date"`
 	LiveStatus          string   `json:"live_status"`
+
+	Description string `json:"description"`
+	ChannelURL  string `json:"channel_url"`
+	// Set instead of the channel when listing a channel's own videos.
+	PlaylistChannel  string `json:"playlist_channel"`
+	PlaylistUploader string `json:"playlist_uploader"`
 }
 
 // ParseYTDLPItem parses a single JSON line output by yt-dlp flat playlist search.
@@ -71,6 +81,12 @@ func ParseYTDLPItem(data []byte) (*Video, error) {
 	channel := cleanText(item.Channel)
 	if channel == "" {
 		channel = cleanText(item.Uploader)
+	}
+	if channel == "" {
+		channel = cleanText(item.PlaylistChannel)
+	}
+	if channel == "" {
+		channel = cleanText(item.PlaylistUploader)
 	}
 	if channel == "" {
 		channel = "Unknown Channel"
@@ -120,6 +136,10 @@ func ParseYTDLPItem(data []byte) (*Video, error) {
 		Live:         item.LiveStatus == "is_live",
 		Upcoming:     item.LiveStatus == "is_upcoming",
 	}
+	video.Description = cleanText(item.Description)
+	if u, ok := YouTubeURL(item.ChannelURL); ok {
+		video.ChannelURL = u
+	}
 	if item.ViewCount != nil {
 		video.Views = int64(*item.ViewCount)
 	}
@@ -132,6 +152,25 @@ func ParseYTDLPItem(data []byte) (*Video, error) {
 		video.Uploaded = t
 	}
 	return video, nil
+}
+
+// YouTubeURL recognises links to YouTube, with or without https://.
+func YouTubeURL(s string) (string, bool) {
+	if strings.ContainsFunc(s, unicode.IsSpace) {
+		return "", false
+	}
+	if !isHTTP(s) {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || len(u.Path) < 2 {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "youtu.be" || host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") {
+		return u.String(), true
+	}
+	return "", false
 }
 
 func isHTTP(u string) bool {

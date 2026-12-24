@@ -19,7 +19,7 @@ import (
 // ThumbMsg delivers a downloaded thumbnail.
 type ThumbMsg struct {
 	VideoID string
-	Image   image.Image
+	Image   *image.RGBA
 	Err     error
 }
 
@@ -29,7 +29,11 @@ type noticeMsg struct {
 	err  error
 }
 
-func fetchThumbnailsCmd(ctx context.Context, videos []model.Video) tea.Cmd {
+func (m *Model) fetchThumbnails(videos []model.Video) tea.Cmd {
+	if m.thumbCols == 0 {
+		return nil
+	}
+	ctx := m.thumbCtx
 	var cmds []tea.Cmd
 	sem := make(chan struct{}, 4)
 
@@ -50,8 +54,7 @@ func fetchThumbnailsCmd(ctx context.Context, videos []model.Video) tea.Cmd {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.handle(msg)
-	m.updatePreview()
-	return m, cmd
+	return m, tea.Batch(cmd, m.updatePreview())
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
@@ -73,7 +76,23 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 
+	case previewRestedMsg:
+		return m.sharpenPreview(msg)
+
+	case sharpThumbMsg:
+		m.sharp.add(msg.VideoID, msg.Image)
+		return nil
+
+	case uploadedMsg:
+		if msg.err == nil && msg.seq == m.preview.seq {
+			m.preview.lines = msg.lines
+		}
+		return nil
+
 	case ytdlp.PlayFinishedMsg:
+		// Terminals drop uploaded images when leaving the alternate screen, as
+		// happens during playback, so the preview has to be made again.
+		m.resetPreview()
 		if msg.Err != nil {
 			m.err = msg.Err
 			return nil
@@ -82,13 +101,16 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.noteHistory(m.history.MarkWatched(msg.Video.ID))
 		return nil
 
+	case videoMsg:
+		return m.handleVideo(msg)
+
 	case noticeMsg:
 		m.setStatus(msg.text)
 		m.err = msg.err
 		return nil
 
 	case spinner.TickMsg:
-		if m.state != StateSearching && !m.loadingMore {
+		if m.state != StateSearching && !m.loadingMore && !m.videoLoading() {
 			return nil
 		}
 		var cmd tea.Cmd
@@ -145,6 +167,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if m.video != nil {
+		if cmd, handled := m.handleVideoKey(msg); handled {
+			return cmd
+		}
+	}
 	return m.handleResultsKey(msg)
 }
 
@@ -152,7 +179,7 @@ func (m *Model) handleInputKey(msg tea.KeyMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, keys.Submit):
 		if query := strings.TrimSpace(m.textInput.Value()); query != "" {
-			return m.startSearch(query)
+			return m.startSearch(query, quoted(query))
 		}
 		return nil
 	case key.Matches(msg, keys.Back):
@@ -190,6 +217,9 @@ func (m *Model) handleResultsKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		if !m.list.IsFiltered() {
+			if len(m.back) > 0 {
+				return m.goBack()
+			}
 			return m.focusSearch()
 		}
 	}
@@ -198,8 +228,12 @@ func (m *Model) handleResultsKey(msg tea.KeyMsg) tea.Cmd {
 		switch {
 		case key.Matches(msg, keys.Play):
 			return m.play(video, false)
+		case key.Matches(msg, keys.Watch):
+			return m.playHere(video)
 		case key.Matches(msg, keys.Audio):
 			return m.play(video, true)
+		case key.Matches(msg, keys.Channel):
+			return m.browseChannel(video)
 		case key.Matches(msg, keys.Copy):
 			copyText := m.copyText
 			return func() tea.Msg {
@@ -222,22 +256,57 @@ func (m *Model) handleResultsKey(msg tea.KeyMsg) tea.Cmd {
 	return cmd
 }
 
-func (m *Model) startSearch(query string) tea.Cmd {
+func (m *Model) startSearch(query, label string) tea.Cmd {
 	m.state = StateSearching
 	m.activeQuery = query
+	m.activeLabel = label
+	m.browsing = false
 	m.recall = 0
 	m.textInput.Blur()
 	m.setStatus("")
 	return m.runSearch(query, m.limit)
 }
 
+func (m *Model) browseChannel(video model.Video) tea.Cmd {
+	if video.ChannelURL == "" {
+		m.setStatus("No channel link for this video")
+		return nil
+	}
+	cmd := m.startSearch(strings.TrimSuffix(video.ChannelURL, "/")+"/videos", video.Channel)
+	m.browsing = true
+	return cmd
+}
+
+// goBack returns from a channel to the results it was opened from.
+func (m *Model) goBack() tea.Cmd {
+	last := len(m.back) - 1
+	previous := m.back[last]
+	m.back = m.back[:last]
+
+	m.list.ResetFilter()
+	m.list.SetItems(previous.items)
+	m.list.Select(previous.index)
+	previous.items = nil
+	m.results = previous
+	m.layout()
+	m.setStatus("Back to " + previous.label)
+
+	var missing []model.Video
+	for _, item := range m.list.Items() {
+		if v := item.(model.Video); m.images[v.ID] == nil {
+			missing = append(missing, v)
+		}
+	}
+	return m.fetchThumbnails(missing)
+}
+
 // loadMore repeats the search with a higher limit, because yt-dlp can't
 // continue a previous one. Known videos are skipped when results arrive.
 func (m *Model) loadMore() tea.Cmd {
-	if m.loadingMore || m.resultQuery == "" {
+	if m.loadingMore || m.results.query == "" {
 		return nil
 	}
-	cmd := m.runSearch(m.resultQuery, m.requested+m.limit)
+	cmd := m.runSearch(m.results.query, m.results.requested+m.limit)
 	m.loadingMore = true
 	m.setStatus("Loading more results...")
 	return cmd
@@ -283,21 +352,33 @@ func (m *Model) handleResults(msg ytdlp.SearchResultMsg) tea.Cmd {
 		m.cancelThumbs()
 	}
 	m.thumbCtx, m.cancelThumbs = context.WithCancel(context.Background())
-	m.images = make(map[string]image.Image)
 
-	m.resultQuery = msg.Query
-	m.requested = m.limit
+	if m.browsing {
+		m.results.items = m.list.Items()
+		m.results.index = m.list.GlobalIndex()
+		m.back = append(m.back, m.results)
+	} else {
+		m.back = nil
+		m.images = make(map[string]*image.RGBA)
+	}
+	m.results = results{query: msg.Query, label: m.activeLabel, title: "YouTube Search Results", requested: m.limit}
+	if m.browsing {
+		m.results.title = "Videos from " + m.activeLabel
+	}
 	m.keepID = ""
 	m.list.ResetFilter()
+	m.layout()
 	m.list.SetItems(toItems(msg.Videos))
 	m.list.ResetSelected()
-	m.setStatus(fmt.Sprintf("Found %s for '%s'", countResults(len(msg.Videos)), msg.Query))
-	m.noteHistory(m.history.AddSearch(msg.Query))
-	return tea.Batch(m.leaveSearch(), fetchThumbnailsCmd(m.thumbCtx, msg.Videos))
+	m.setStatus(fmt.Sprintf("Found %s for %s", countResults(len(msg.Videos)), m.results.label))
+	if !m.browsing {
+		m.noteHistory(m.history.AddSearch(msg.Query))
+	}
+	return tea.Batch(m.leaveSearch(), m.fetchThumbnails(msg.Videos))
 }
 
 func (m *Model) appendResults(videos []model.Video) tea.Cmd {
-	m.requested += m.limit
+	m.results.requested += m.limit
 
 	items := m.list.Items()
 	known := make(map[string]bool, len(items))
@@ -315,10 +396,11 @@ func (m *Model) appendResults(videos []model.Video) tea.Cmd {
 	}
 	filterCmd := m.list.SetItems(slices.Concat(items, toItems(videos)))
 	m.setStatus(fmt.Sprintf("Added %s", countResults(len(videos))))
-	return tea.Batch(filterCmd, fetchThumbnailsCmd(m.thumbCtx, videos))
+	return tea.Batch(filterCmd, m.fetchThumbnails(videos))
 }
 
 func (m *Model) play(video model.Video, audioOnly bool) tea.Cmd {
+	m.stopVideo()
 	m.setStatus(fmt.Sprintf("Playing '%s' in %s...", video.Title, ytdlp.PlayerName(m.player)))
 	return ytdlp.PlayVideoCmd(m.player, video, audioOnly)
 }
@@ -385,6 +467,8 @@ func (m *Model) noteHistory(err error) {
 		m.statusMsg += fmt.Sprintf(" (history not saved: %v)", err)
 	}
 }
+
+func quoted(query string) string { return "'" + query + "'" }
 
 func toItems(videos []model.Video) []list.Item {
 	items := make([]list.Item, len(videos))
