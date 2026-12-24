@@ -115,3 +115,31 @@ func TestFormatAge(t *testing.T) {
 		}
 	}
 }
+
+func TestYouTubeURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://www.youtube.com/watch?v=abc&list=PL1": "https://www.youtube.com/watch?v=abc&list=PL1",
+		"youtu.be/abc":                    "https://youtu.be/abc",
+		"m.youtube.com/@golang":           "https://m.youtube.com/@golang",
+		"youtube.com":                     "",
+		"youtube.com/ review":             "",
+		"https://notyoutube.com/watch":    "",
+		"https://youtube.com.evil.org/x":  "",
+		"how does youtube.com/watch work": "",
+		"cats":                            "",
+	} {
+		if got, ok := YouTubeURL(in); got != want || ok != (want != "") {
+			t.Errorf("YouTubeURL(%q) = %q, %v", in, got, ok)
+		}
+	}
+}
+
+func TestParseYTDLPItem_ChannelListing(t *testing.T) {
+	v, err := ParseYTDLPItem([]byte(`{"id":"abc","channel":null,"playlist_channel":"Go","channel_url":"https://www.youtube.com/channel/UC1","description":"line\none"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Channel != "Go" || v.ChannelURL != "https://www.youtube.com/channel/UC1" || v.Description != "line one" {
+		t.Errorf("%+v", v)
+	}
+}

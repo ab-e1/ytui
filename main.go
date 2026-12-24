@@ -16,7 +16,8 @@ import (
 func main() {
 	limitFlag := flag.Int("n", 15, "Number of search results to fetch")
 	playerFlag := flag.String("m", "mpv", "Media player binary to use")
-	thumbSizeFlag := flag.String("t", "medium", "Largest preview thumbnail: small (24x7), medium (32x9) or large (48x14)")
+	thumbSizeFlag := flag.String("t", "auto", "Largest preview thumbnail: auto (as big as fits), small, medium, large or off")
+	graphicsFlag := flag.String("g", "auto", "How to draw thumbnails: auto, kitty (real images, for Kitty and Ghostty) or blocks")
 	noHistoryFlag := flag.Bool("no-history", false, "Don't read or save search and watch history")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage: ytui [flags] [search query]\n\nFlags:\n")
@@ -28,9 +29,17 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: -n must be at least 1, got %d.\n", *limitFlag)
 		os.Exit(2)
 	}
-	thumbSizes := thumb.SizesUpTo(*thumbSizeFlag)
-	if thumbSizes == nil {
-		fmt.Fprintf(os.Stderr, "Error: -t must be small, medium or large, got '%s'.\n", *thumbSizeFlag)
+	thumbCols, err := thumb.ParseMaxCols(*thumbSizeFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v.\n", err)
+		os.Exit(2)
+	}
+	var kitty *thumb.Kitty
+	switch {
+	case *graphicsFlag == "kitty", *graphicsFlag == "auto" && thumb.SupportsPlaceholders(os.Getenv):
+		kitty = thumb.NewKitty(os.Stdout, os.Getenv("TMUX") != "")
+	case *graphicsFlag != "auto" && *graphicsFlag != "blocks":
+		fmt.Fprintf(os.Stderr, "Error: -g must be auto, kitty or blocks, got '%s'.\n", *graphicsFlag)
 		os.Exit(2)
 	}
 
@@ -51,17 +60,22 @@ func main() {
 
 	p := tea.NewProgram(
 		ui.NewModel(ui.Options{
-			Query:      strings.TrimSpace(strings.Join(flag.Args(), " ")),
-			Limit:      *limitFlag,
-			Player:     *playerFlag,
-			ThumbSizes: thumbSizes,
-			History:    store,
-			Notice:     notice,
+			Query:     strings.TrimSpace(strings.Join(flag.Args(), " ")),
+			Limit:     *limitFlag,
+			Player:    *playerFlag,
+			ThumbCols: thumbCols,
+			Kitty:     kitty,
+			History:   store,
+			Notice:    notice,
 		}),
 		tea.WithAltScreen(),
 	)
 
-	if _, err := p.Run(); err != nil {
+	_, err = p.Run()
+	if kitty != nil {
+		kitty.Close()
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error running ytui: %v\n", err)
 		os.Exit(1)
 	}

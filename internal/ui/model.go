@@ -24,12 +24,13 @@ const (
 
 // Options configures a new Model.
 type Options struct {
-	Query      string         // searched on startup if not empty
-	Limit      int            // results per search, and per "more"
-	Player     string         // media player binary
-	ThumbSizes []thumb.Size   // preferred thumbnail size first
-	History    *history.Store // nil keeps history in memory
-	Notice     string         // shown in the status line on startup
+	Query     string         // searched on startup if not empty
+	Limit     int            // results per search, and per "more"
+	Player    string         // media player binary
+	ThumbCols int            // widest thumbnail in columns, 0 for none
+	Kitty     *thumb.Kitty   // shows real images if the terminal can, or nil
+	History   *history.Store // nil keeps history in memory
+	Notice    string         // shown in the status line on startup
 }
 
 type Model struct {
@@ -40,28 +41,32 @@ type Model struct {
 	spinner   spinner.Model
 	initCmd   tea.Cmd
 
-	limit      int
-	player     string
-	history    *history.Store
-	thumbSizes []thumb.Size
-	copyText   func(string) (bool, error)
-	openURL    func(string) error
+	limit     int
+	player    string
+	history   *history.Store
+	thumbCols int
+	kitty     *thumb.Kitty
+	copyText  func(string) (bool, error)
+	openURL   func(string) error
 
 	// The search in flight. Replies whose sequence number isn't searchSeq
 	// belong to a cancelled search and are ignored.
 	searchSeq    uint64
 	activeQuery  string
+	activeLabel  string // describes the search, such as "'cats'"
+	browsing     bool   // the search lists a channel
 	cancelSearch context.CancelFunc
 	loadingMore  bool
 
-	resultQuery string // the query the list shows results for
-	requested   int    // how many results have been asked for
-	keepID      string // video to reselect once the filter has been re-applied
+	results results
+	back    []results // earlier results to return to from a channel
+	keepID  string    // video to reselect once the filter has been re-applied
 
 	recall int    // position while browsing past searches, 0 for the draft
 	draft  string // what was typed before browsing them
 
-	images       map[string]image.Image
+	images       map[string]*image.RGBA // quick thumbnails, for every result
+	sharp        sharpCache             // detailed ones, for recent selections
 	thumbCtx     context.Context
 	cancelThumbs context.CancelFunc
 	preview      preview
@@ -72,11 +77,16 @@ type Model struct {
 	height    int
 }
 
-// preview is the selected video's thumbnail, rendered at the current size.
-type preview struct {
-	id    string
-	size  thumb.Size
-	lines []string
+// results describes what the list shows. The items and position are only
+// filled in while the results are waiting in Model.back.
+type results struct {
+	query     string
+	label     string
+	title     string
+	requested int // how many videos have been asked for
+
+	items []list.Item
+	index int
 }
 
 func NewModel(opts Options) Model {
@@ -94,7 +104,6 @@ func NewModel(opts Options) Model {
 	}
 
 	l := list.New(nil, itemDelegate{history: opts.History}, 0, 0)
-	l.Title = "YouTube Search Results"
 	l.SetShowStatusBar(false)
 	l.SetShowHelp(false)
 	l.DisableQuitKeybindings()
@@ -103,24 +112,25 @@ func NewModel(opts Options) Model {
 	l.Styles.Title = lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("62")).Foreground(lipgloss.Color("230")).Padding(0, 1)
 
 	m := Model{
-		textInput:  ti,
-		list:       l,
-		spinner:    s,
-		limit:      opts.Limit,
-		player:     opts.Player,
-		history:    opts.History,
-		thumbSizes: opts.ThumbSizes,
-		copyText:   desktop.Copy,
-		openURL:    desktop.OpenURL,
-		images:     make(map[string]image.Image),
-		statusMsg:  opts.Notice,
-		width:      80,
-		height:     24,
+		textInput: ti,
+		list:      l,
+		spinner:   s,
+		limit:     opts.Limit,
+		player:    opts.Player,
+		history:   opts.History,
+		thumbCols: opts.ThumbCols,
+		kitty:     opts.Kitty,
+		copyText:  desktop.Copy,
+		openURL:   desktop.OpenURL,
+		images:    make(map[string]*image.RGBA),
+		statusMsg: opts.Notice,
+		width:     80,
+		height:    24,
 	}
 	m.initCmd = textinput.Blink
 	if opts.Query != "" {
 		m.textInput.SetValue(opts.Query)
-		m.initCmd = m.startSearch(opts.Query)
+		m.initCmd = m.startSearch(opts.Query, quoted(opts.Query))
 	}
 	m.layout()
 	return m

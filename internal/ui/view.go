@@ -2,10 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"ytui/internal/model"
-	"ytui/internal/thumb"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -91,12 +91,14 @@ func (m Model) bodyHeight() int {
 	return max(h, 1)
 }
 
-// layout sizes the components to the window.
+// layout sizes the components to the window and the title to the list.
 func (m *Model) layout() {
 	listWidth := m.width
 	if m.split() {
 		listWidth = m.width * 52 / 100
 	}
+	titleFrame := m.list.Styles.Title.GetHorizontalFrameSize() + m.list.Styles.TitleBar.GetHorizontalFrameSize()
+	m.list.Title = ansi.Truncate(m.results.title, max(listWidth-titleFrame, 0), "…")
 	m.list.SetSize(listWidth, m.bodyHeight())
 
 	// One extra column is for the cursor after the last character.
@@ -137,10 +139,10 @@ func (m Model) bodyView() string {
 	case m.showHelp:
 		return helpView()
 	case m.state == StateSearching:
-		return fmt.Sprintf(" %s Searching YouTube via yt-dlp for '%s'...", m.spinner.View(), m.activeQuery)
+		return fmt.Sprintf(" %s Searching YouTube via yt-dlp for %s...", m.spinner.View(), m.activeLabel)
 	case len(m.list.Items()) == 0:
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("248")).
-			Render("  Type your search query above and press Enter to search YouTube.\n  Videos play in mpv, or the player chosen with -m.")
+			Render("  Type a search or paste a YouTube link above and press Enter to search YouTube.\n  Videos play in mpv, or the player chosen with -m.")
 	case m.split():
 		return lipgloss.JoinHorizontal(lipgloss.Top, m.list.View(), strings.Repeat(" ", columnGap), m.cardView())
 	}
@@ -190,19 +192,34 @@ func (m Model) cardView() string {
 		return card.Render("No video selected")
 	}
 
-	lines := m.cardText(video)
+	inner, height := m.cardInner(), m.cardHeight()
+	text := m.cardText(video)
+	var lines []string
 	if size := m.previewSize(video); size.Rows > 0 {
-		art := m.preview.lines
-		if m.preview.id != video.ID || m.preview.size != size {
+		lines = m.preview.lines
+		if m.preview.target != (previewTarget{video.ID, size}) || lines == nil {
 			row := lipgloss.NewStyle().Foreground(lipgloss.Color("236")).Render(strings.Repeat("░", size.Cols))
-			art = strings.Split(strings.Repeat(row+"\n", size.Rows-1)+row, "\n")
+			lines = slices.Repeat([]string{row}, size.Rows)
 		}
 		if m.roomy() {
-			art = append(art[:len(art):len(art)], "")
+			lines = append(slices.Clip(lines), "")
 		}
-		lines = append(art[:len(art):len(art)], lines...)
 	}
-	return card.Render(fit(strings.Join(lines, "\n"), m.cardInner(), m.cardHeight()))
+	lines = append(slices.Clip(lines), text...)
+
+	// Use what is left for the description, if it's enough to be worth reading.
+	if room := height - len(lines) - 1; room >= 2 && video.Description != "" {
+		wrapped := strings.Split(ansi.Wrap(video.Description, max(inner, 1), ""), "\n")
+		if len(wrapped) > room {
+			wrapped = wrapped[:room]
+			wrapped[room-1] = ansi.Truncate(wrapped[room-1], inner-1, "") + "…"
+		}
+		lines = append(lines, "")
+		for _, line := range wrapped {
+			lines = append(lines, cardMetaStyle.Render(line))
+		}
+	}
+	return card.Render(fit(strings.Join(lines, "\n"), inner, height))
 }
 
 // cardText is the part of the card below the thumbnail.
@@ -237,36 +254,6 @@ func (m Model) cardText(video model.Video) []string {
 	}
 	lines = append(lines, gap...)
 	return append(lines, cardActionStyle.Render("▶ Press ENTER to play"))
-}
-
-// previewSize picks the largest allowed thumbnail that fits next to the text,
-// or a zero Size if none does.
-func (m Model) previewSize(video model.Video) thumb.Size {
-	rows := m.cardHeight() - len(m.cardText(video))
-	if m.roomy() {
-		rows--
-	}
-	for _, size := range m.thumbSizes {
-		if size.Cols <= m.cardInner() && size.Rows <= rows {
-			return size
-		}
-	}
-	return thumb.Size{}
-}
-
-// updatePreview renders the selected video's thumbnail if it, or the space for
-// it, has changed.
-func (m *Model) updatePreview() {
-	video, ok := m.list.SelectedItem().(model.Video)
-	if !ok || !m.split() {
-		return
-	}
-	size := m.previewSize(video)
-	img := m.images[video.ID]
-	if img == nil || size.Rows == 0 || (m.preview.id == video.ID && m.preview.size == size) {
-		return
-	}
-	m.preview = preview{id: video.ID, size: size, lines: thumb.RenderHalfBlock(img, size.Cols, size.Rows)}
 }
 
 // fit cuts s down to the given number of columns and rows.

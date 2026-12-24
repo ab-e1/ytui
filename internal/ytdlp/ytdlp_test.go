@@ -76,3 +76,11 @@ func TestPlayerArgs(t *testing.T) {
 		t.Error("audio-only with another player should explain itself")
 	}
 }
+
+func TestSearch_LinksAreOpenedDirectly(t *testing.T) {
+	fakeYTDLP(t, `[ "$1 $2 $3" = "https://youtu.be/abc --playlist-end 5" ] && echo '{"id":"abc"}'`)
+	msg := SearchCmd(context.Background(), 1, "youtu.be/abc", 5)().(SearchResultMsg)
+	if msg.Err != nil || len(msg.Videos) != 1 {
+		t.Fatalf("%+v", msg)
+	}
+}
