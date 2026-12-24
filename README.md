@@ -1,17 +1,42 @@
 # ytui — Terminal YouTube Client
 
-[![Go Version](https://img.shields.io/badge/go-1.26+-00ADD8?style=flat-square&logo=go)](https://golang.org)
+[![CI](https://github.com/ab-e1/ytui/actions/workflows/ci.yml/badge.svg)](https://github.com/ab-e1/ytui/actions/workflows/ci.yml)
+[![Go Version](https://img.shields.io/badge/go-1.26+-00ADD8?style=flat-square&logo=go)](https://go.dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
 
-A portable, open-source terminal YouTube client written in Go using [Bubble Tea](https://github.com/charmbracelet/bubbletea), [yt-dlp](https://github.com/yt-dlp/yt-dlp), and [mpv](https://mpv.io).
+Search, browse and watch YouTube without leaving your terminal.
 
-Designed as a reliable, zero-maintenance replacement for broken YouTube TUIs. Instead of maintaining fragile Innertube scrapers that get IP-blocked, `ytui` leverages `yt-dlp` for maintained search metadata extraction and seamlessly hands off video streaming to `mpv`.
+![Browsing search results with a thumbnail preview](docs/images/browse.jpg)
+
+![Watching a video inside the terminal, next to the results](docs/images/watch.jpg)
+
+<sub>Running in Kitty, with sample videos.</sub>
+
+`ytui` is written in Go with [Bubble Tea](https://github.com/charmbracelet/bubbletea). It leaves searching to [yt-dlp](https://github.com/yt-dlp/yt-dlp), which keeps up with YouTube's changes, and playback to [mpv](https://mpv.io). It needs no account or API key.
+
+## Quick start
+
+On Linux or macOS:
+
+```bash
+git clone https://github.com/ab-e1/ytui.git
+cd ytui
+./install.sh
+```
+
+Then:
+
+```bash
+ytui "your search"
+```
+
+The script shows what it will do and asks before changing anything. See [Installation](#installation) for details.
 
 ---
 
 ## Features
 
-- 🔍 **Instant Search**: Search YouTube videos directly from your terminal.
+- 🔍 **Search**: Find YouTube videos directly from your terminal, filter them and load more.
 - 🎬 **Seamless Playback**: Stream videos in high quality via `mpv` with full hotkey support (pause, seek, volume).
 - 📺 **Video in the Terminal**: Press `v` to watch inside `ytui` while you keep browsing beside it.
 - 🎧 **Audio Only**: Listen without video by pressing `a`.
@@ -19,34 +44,45 @@ Designed as a reliable, zero-maintenance replacement for broken YouTube TUIs. In
 - 🔗 **Channels and Links**: Press `c` for a channel's videos, or paste a YouTube link into the search box.
 - 📋 **Preview Card**: Views, upload date and LIVE status, sized to fit your terminal.
 - 🕘 **Local History**: Watched videos are marked with `✓`, and `↑` recalls past searches. Nothing leaves your machine.
-- 🎨 **Modern Aesthetics**: Built with Charm's Bubble Tea and Lip Gloss design system.
-- 🛡️ **Zero TTY Corruption**: Clean process handover using `tea.ExecProcess`—`mpv` never breaks your terminal buffer or raw mode.
-- ⚡ **Lightweight & Portable**: Single static Go binary with no Python runtime required inside the app.
-
----
-
-## Prerequisites
-
-`ytui` requires the following command-line tools installed and available in your `$PATH`:
-
-1. **Go** (1.26+): [Install Go](https://go.dev/doc/install)
-2. **yt-dlp**: `sudo dnf install yt-dlp` or `pip install yt-dlp`
-3. **mpv**: `sudo dnf install mpv`
 
 ---
 
 ## Installation
 
+### With the setup script
+
+[`install.sh`](install.sh) works on Fedora, Debian, Ubuntu, Arch, openSUSE and macOS (with [Homebrew](https://brew.sh)). It:
+
+- installs mpv, yt-dlp and [Deno](https://deno.com) (which yt-dlp needs for YouTube) if they are missing
+- replaces yt-dlp if it is too old for YouTube
+- builds `ytui` and puts it in `~/.local/bin`, downloading Go just for the build if you don't have it
+
+| Command | What it does |
+| --- | --- |
+| `./install.sh` | Install, or update to the code you have |
+| `./install.sh --check` | Report what is installed, missing or out of date |
+| `./install.sh --yes` | Don't ask for confirmation |
+| `./install.sh --prefix DIR` | Install to `DIR/bin` instead |
+| `./install.sh --uninstall` | Remove `ytui` |
+
+**To update**, run `git pull && ./install.sh`.
+
+### By hand
+
+You need [Go](https://go.dev/doc/install) 1.26 or newer to build, and these to run:
+
+| Program | Needed for |
+| --- | --- |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation) | Searching and playing. Use a recent version; the ones in Debian and Ubuntu are often too old. |
+| [mpv](https://mpv.io/installation/) | Playing videos. Watching inside the terminal needs 0.36 or newer. |
+| [Deno](https://docs.deno.com/runtime/getting_started/installation/) | Some YouTube videos and formats (used by yt-dlp) |
+
 ```bash
-git clone https://github.com/ab-e1/ytui.git
-cd ytui
 go build -o ytui .
+mkdir -p ~/.local/bin && mv ytui ~/.local/bin/
 ```
 
-Move the binary to your `$PATH` (optional):
-```bash
-sudo mv ytui /usr/local/bin/
-```
+On Linux, copying links with `y` works best with `wl-clipboard` (Wayland) or `xclip` (X11) installed.
 
 ---
 
@@ -125,15 +161,36 @@ Searches and watched videos are stored in `$XDG_STATE_HOME/ytui/history.json` (u
 
 ### Troubleshooting
 
-`ytui` shows yt-dlp's own error message when a search fails. YouTube changes often, so the usual fix is to update yt-dlp.
+Run `./install.sh --check` first: it reports anything missing or out of date.
+
+| Problem | Fix |
+| --- | --- |
+| Searches or videos suddenly fail | YouTube changes often, so update yt-dlp: run `yt-dlp -U`, or use your package manager if that's where it came from |
+| "Sign in to confirm you're not a bot" | YouTube is limiting your network. Wait a while, or turn off your VPN |
+| Some videos won't play, or only in low quality | Install [Deno](https://deno.com), which yt-dlp needs for YouTube |
+| `ytui: command not found` | Add `~/.local/bin` to your `PATH`; the setup script shows how |
+| `v` says it needs mpv 0.36 | Update mpv; `Enter` works with older versions |
+| No preview card | Make the window at least 90 columns wide |
+| Garbled or missing thumbnails | Try `ytui -g blocks`; it needs a terminal with 24-bit colour |
 
 ---
 
-## Architecture & Design Decisions
+## How it works
 
-- **Subprocess Search**: Offloads YouTube's fragile innertube cipher and anti-bot updates to `yt-dlp`.
-- **Bubble Tea State Machine**: Clean separation of models, update message handlers, and LipGloss renderers.
-- **Process Suspension**: Handled via `tea.ExecProcess` to yield terminal control to `mpv` safely.
+| Part | Job |
+| --- | --- |
+| `internal/ui` | The interface: a single Bubble Tea model |
+| `internal/ytdlp` | Runs yt-dlp for searches, and the player |
+| `internal/thumb` | Downloads thumbnails and draws them as images or blocks |
+| `internal/termvideo` | Plays video inside the terminal: mpv decodes, `ytui` draws the frames |
+| `internal/history` | Stores past searches and watched videos |
+| `internal/desktop` | Clipboard and web browser |
+
+To run the tests:
+
+```bash
+go test ./...
+```
 
 ---
 

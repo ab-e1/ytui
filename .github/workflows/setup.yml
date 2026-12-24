@@ -1,0 +1,45 @@
+name: Setup script
+
+# Installs everything for real on each system. It depends on package mirrors
+# and downloads, so it only runs when the setup itself changes.
+on:
+  push:
+    paths: [install.sh, go.mod, .github/workflows/setup.yml]
+  pull_request:
+    paths: [install.sh, go.mod, .github/workflows/setup.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["fedora:latest", "ubuntu:latest", "debian:stable", "archlinux:latest"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refresh the package list
+        if: matrix.image == 'archlinux:latest'
+        run: pacman -Syu --noconfirm
+      - run: ./install.sh --yes
+      - run: PATH="$HOME/.local/bin:$PATH" ./install.sh --check
+      - name: Uninstall
+        run: ./install.sh --yes --uninstall && test ! -e "$HOME/.local/bin/ytui"
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The bash that comes with macOS is much older than the ones on Linux.
+      - run: /bin/bash ./install.sh --yes
+      - run: PATH="$HOME/.local/bin:$PATH" /bin/bash ./install.sh --check
