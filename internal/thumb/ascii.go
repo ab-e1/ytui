@@ -33,14 +33,14 @@ func RenderHalfBlock(img image.Image, cols, rows int) []string {
 
 		for c := 0; c < cols; c++ {
 			// Area-averaged top sub-pixel
-			startX := bounds.Min.X + (c * imgWidth) / cols
-			endX := bounds.Min.X + ((c + 1) * imgWidth) / cols
+			startX := bounds.Min.X + (c*imgWidth)/cols
+			endX := bounds.Min.X + ((c+1)*imgWidth)/cols
 			if endX <= startX {
 				endX = startX + 1
 			}
 
-			topStartY := bounds.Min.Y + (topYIdx * imgHeight) / subPixelsY
-			topEndY := bounds.Min.Y + ((topYIdx + 1) * imgHeight) / subPixelsY
+			topStartY := bounds.Min.Y + (topYIdx*imgHeight)/subPixelsY
+			topEndY := bounds.Min.Y + ((topYIdx+1)*imgHeight)/subPixelsY
 			if topEndY <= topStartY {
 				topEndY = topStartY + 1
 			}
@@ -48,8 +48,8 @@ func RenderHalfBlock(img image.Image, cols, rows int) []string {
 			tr, tg, tb := sampleBoxAverage(img, startX, endX, topStartY, topEndY)
 
 			// Area-averaged bottom sub-pixel
-			botStartY := bounds.Min.Y + (botYIdx * imgHeight) / subPixelsY
-			botEndY := bounds.Min.Y + ((botYIdx + 1) * imgHeight) / subPixelsY
+			botStartY := bounds.Min.Y + (botYIdx*imgHeight)/subPixelsY
+			botEndY := bounds.Min.Y + ((botYIdx+1)*imgHeight)/subPixelsY
 			if botEndY <= botStartY {
 				botEndY = botStartY + 1
 			}

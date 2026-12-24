@@ -13,6 +13,9 @@ Designed as a reliable, zero-maintenance replacement for broken YouTube TUIs. In
 
 - 🔍 **Instant Search**: Search YouTube videos directly from your terminal.
 - 🎬 **Seamless Playback**: Stream videos in high quality via `mpv` with full hotkey support (pause, seek, volume).
+- 🎧 **Audio Only**: Listen without video by pressing `a`.
+- 🖼️ **Preview Card**: Thumbnail, views, upload date and LIVE status, sized to fit your terminal.
+- 🕘 **Local History**: Watched videos are marked with `✓`, and `↑` recalls past searches. Nothing leaves your machine.
 - 🎨 **Modern Aesthetics**: Built with Charm's Bubble Tea and Lip Gloss design system.
 - 🛡️ **Zero TTY Corruption**: Clean process handover using `tea.ExecProcess`—`mpv` never breaks your terminal buffer or raw mode.
 - ⚡ **Lightweight & Portable**: Single static Go binary with no Python runtime required inside the app.
@@ -32,7 +35,7 @@ Designed as a reliable, zero-maintenance replacement for broken YouTube TUIs. In
 ## Installation
 
 ```bash
-git clone https://github.com/<your-username>/ytui.git
+git clone https://github.com/ab-e1/ytui.git
 cd ytui
 go build -o ytui .
 ```
@@ -54,20 +57,47 @@ ytui
 ytui "gophercon 2025"
 
 # Specify result count limit and custom player
-ytui -n 25 -m mpv "golang tutorial"
+ytui -n 25 -m vlc "golang tutorial"
 ```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-n` | `15` | Results per search, and per press of `m` |
+| `-m` | `mpv` | Media player binary |
+| `-t` | `medium` | Largest preview thumbnail: `small`, `medium` or `large` |
+| `-no-history` | off | Don't read or save search and watch history |
+
+The preview card appears in terminals at least 90 columns wide.
 
 ### Keyboard Controls
 
 | Key | Action |
 | --- | --- |
-| `/` | Focus search bar |
-| `Enter` | Submit search query **OR** Play selected video |
-| `Esc` | Cancel running search **OR** clear input focus |
-| `↑` / `↓` or `k` / `j` | Navigate video list |
-| `q` or `Ctrl+C` | Quit `ytui` |
+| `/` | New search |
+| `Enter` | Submit search **OR** play the selected video |
+| `a` | Play audio only (needs `mpv`) |
+| `m` | Load more results |
+| `f` | Filter the results |
+| `y` | Copy the video link |
+| `o` | Open the video in your browser |
+| `↑` / `↓` or `k` / `j` | Move through the list; in the search box, `↑` / `↓` browse past searches |
+| `←` / `→` or `h` / `l` | Previous / next page |
+| `Esc` | Cancel a running search, clear the filter, or switch between results and search box |
+| `?` | Show all keys |
+| `q` | Quit (types a "q" while you are entering text) |
+| `Ctrl+C` | Quit from anywhere |
 
 During video playback, standard `mpv` hotkeys apply (`Space` to pause, `←`/`→` to seek, `q` to return to `ytui`).
+
+---
+
+### History
+
+Searches and watched videos are stored in `$XDG_STATE_HOME/ytui/history.json` (usually `~/.local/state/ytui/history.json`), readable only by you. Delete the file to clear them.
+
+### Troubleshooting
+
+`ytui` shows yt-dlp's own error message when a search fails. YouTube changes often, so the usual fix is to update yt-dlp.
 
 ---
 
